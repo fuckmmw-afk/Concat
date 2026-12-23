@@ -119,8 +119,11 @@ struct ExportScreen: View {
     private var estimate: Int64 {
         let crf = Double(qualities[min(2, prefs.exportQuality)].crf)
         let rate = prefs.exportRate > 0 ? Double(prefs.exportRate) : model.view.fps
-        let mbps = 16 * pow(2, (16 - crf) / 5) * Double(size.0 * size.1) / (1920 * 1080) * rate / 30
-        return Int64((min(200, max(0.5, mbps)) * 1_000_000 + 192_000) * model.view.duration / 8)
+        let area = Double(size.0) * Double(size.1) / 2_073_600
+        let finer = pow(2.0, (16 - crf) / 5)
+        let mbps: Double = 16 * finer * area * rate / 30
+        let bits: Double = min(200, max(0.5, mbps)) * 1_000_000 + 192_000
+        return Int64(bits * model.view.duration / 8)
     }
 
     private func drawCover() async {
