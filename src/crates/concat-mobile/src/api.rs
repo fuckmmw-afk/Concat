@@ -99,7 +99,7 @@ impl EditorApi {
         };
         // As the Slint app's settings pane does on open: decode on the
         // phone's MediaCodec, which takes files its CPU would not.
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         concat_media::set_hardware_decode(true);
         Arc::new(EditorApi {
             api: Arc::new(Mutex::new(Api::with_dirs(dirs, sink))),
@@ -114,12 +114,104 @@ impl EditorApi {
         call_with(&self.api, &request)
     }
 
+    /// One edit as a move of `gesture`: a slider or a finger still going.
+    /// Every one naming the same gesture, until [`EditorApi::end_gesture`],
+    /// is one step of undo. `command` is `edit.apply`'s; the reply is what
+    /// [`EditorApi::call`] gives for it.
+    pub fn edit_live(&self, path: String, command: String, gesture: String) -> String {
+        let refused = |error: ApiError| written(&Response::Error(error));
+        let command = match serde_json::from_str(&command) {
+            Ok(command) => command,
+            Err(error) => {
+                return refused(ApiError::invalid(format!(
+                    "the command did not read: {error}"
+                )));
+            }
+        };
+        let Ok(mut api) = self.api.lock() else {
+            return refused(ApiError::failed(
+                "the editor's API stopped after an earlier failure; restart the app",
+            ));
+        };
+        let view = match api.apply_gesture(&path, &command, &gesture) {
+            Ok(view) => view,
+            Err(error) => return refused(error),
+        };
+        match api.open_session(&path) {
+            Ok(session) => crate::view::reply(&view, &session.document()).to_string(),
+            Err(error) => refused(error),
+        }
+    }
+
+    /// The finger is up: the next edit is a step of its own.
+    pub fn end_gesture(&self, path: String) {
+        if let Ok(mut api) = self.api.lock() {
+            let _ = api.end_gesture(&path);
+        }
+    }
+
     /// The picture and sound of `project_path`, which must be open here
     /// (`project.open` or `project.create` first). One at a time is what a
     /// phone wants: each holds a GPU device and an audio stream.
     pub fn preview(&self, project_path: String) -> Result<Arc<crate::Preview>, crate::MobileError> {
         crate::Preview::open(Arc::clone(&self.api), project_path)
     }
+}
+
+/// One effect's card: the package, and the JPEG that shows what it does.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct EffectCard {
+    /// The package's id.
+    pub id: String,
+    /// The picture's file.
+    pub path: String,
+}
+
+/// Every effect's card under `dir`, the ones not drawn yet drawn first: a
+/// few seconds the first time, nothing after. Blocking.
+#[uniffi::export]
+pub fn effect_cards(dir: String) -> Vec<EffectCard> {
+    let dir = std::path::PathBuf::from(dir);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        log::warn!("cards: could not make {}: {error}", dir.display());
+        return Vec::new();
+    }
+    let catalogue = concat_effects::Catalogue::builtin();
+    let cards = concat_host::cards::cards(&catalogue, &dir);
+    let missing: Vec<_> = cards
+        .iter()
+        .filter(|card| !card.is_drawn())
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        concat_host::cards::draw_all(&dir, &missing, None, |_, _| {});
+        concat_host::cards::prune(&dir, &cards);
+    }
+    cards
+        .into_iter()
+        .filter(|card| card.is_drawn())
+        .map(|card| EffectCard {
+            id: card.id,
+            path: card.path.to_string_lossy().into_owned(),
+        })
+        .collect()
+}
+
+/// Opens this run's log, with panics and native crashes written into it:
+/// the folder it is in, which the app's own log screen reads. Once per
+/// process, before anything else here.
+#[cfg(target_os = "ios")]
+#[uniffi::export]
+pub fn open_log() -> Option<String> {
+    static ONCE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        concat_host::crash::catch();
+        concat_host::logs::catch_panics();
+        let dirs = concat_host::AppDirs::locate().ok()?;
+        let file = concat_host::logs::open(&dirs, None).ok()?;
+        Some(file.parent()?.to_string_lossy().into_owned())
+    })
+    .clone()
 }
 
 /// [`EditorApi::call`] on an API given.

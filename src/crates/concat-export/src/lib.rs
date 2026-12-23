@@ -1783,12 +1783,12 @@ const NO_RENDERER: &str = "no GPU or software renderer is available to draw with
 
 /// On a phone there is nothing to install: the one GPU it has would not
 /// open, and the log says which and why (#312).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const NO_RENDERER: &str = "this device's GPU could not be used to draw with";
 
 /// Elsewhere the platform's own software renderer is always there, so
 /// this is a machine whose GPU and fallback both refused.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
 const NO_RENDERER: &str = "no GPU or software renderer is available to draw with";
 
 /// How many times an export's device may die under it before the export

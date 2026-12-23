@@ -587,7 +587,7 @@ pub(crate) fn displayed(
 /// The platform's own AAC decoder, where FFmpeg wraps one: Apple's
 /// AudioToolbox and Android's MediaCodec, whose makers license AAC. Windows
 /// and Linux have none in FFmpeg, and decode on FFmpeg's.
-const PLATFORM_AAC: Option<&str> = if cfg!(target_os = "macos") {
+const PLATFORM_AAC: Option<&str> = if cfg!(any(target_os = "macos", target_os = "ios")) {
     Some("aac_at")
 } else if cfg!(target_os = "android") {
     Some("aac_mediacodec")

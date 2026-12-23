@@ -16,7 +16,7 @@
 //! Playing, it draws at the timeline's rate from the audio clock, skipping a
 //! frame it is late for rather than queueing it.
 // Off Android there is no Surface, so the drawing half is never reached.
-#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -1015,9 +1015,14 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> 
     }
 }
 
-/// Off Android there is no Surface to draw on; the engine still opens,
+/// On an iPhone the Surface is a `CAMetalLayer`.
+#[cfg(target_os = "ios")]
+#[path = "render_metal.rs"]
+mod target;
+
+/// Off a phone there is no Surface to draw on; the engine still opens,
 /// imports and plays, which is what the host tests exercise.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod target {
     use concat_host::preview::Monitor;
 

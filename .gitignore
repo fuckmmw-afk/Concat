@@ -61,3 +61,7 @@ desktop.ini
 
 # Audits are working notes for whoever runs them, not part of the source
 audit/
+
+# The iOS app: what CI makes
+ios/Engine/
+ios/*.xcodeproj/

@@ -17,4 +17,22 @@ fn main() {
             println!("cargo:rustc-link-lib={lib}");
         }
     }
+    // VideoToolbox and AudioToolbox, the hardware codecs, the frameworks
+    // they hand buffers through, and Security for the TLS behind https.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        for lib in ["z", "m"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+        for framework in [
+            "VideoToolbox",
+            "AudioToolbox",
+            "CoreMedia",
+            "CoreVideo",
+            "CoreFoundation",
+            "Foundation",
+            "Security",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
 }

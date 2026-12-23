@@ -81,7 +81,7 @@ impl VideoCodec {
     /// The codec Concat writes its own working copies in, a proxy and a
     /// reversed clip's pieces: MPEG-4 on a desktop, and on a phone H.264,
     /// which its chip encodes for nothing where MPEG-4 would be its CPU's.
-    pub const WORKING: VideoCodec = if cfg!(target_os = "android") {
+    pub const WORKING: VideoCodec = if cfg!(any(target_os = "android", target_os = "ios")) {
         VideoCodec::H264
     } else {
         VideoCodec::Mpeg4
@@ -200,6 +200,16 @@ impl VideoCodec {
             VideoCodec::Vp9Alpha => return &["libvpx-vp9"],
             VideoCodec::Mpeg4 => return &["mpeg4"],
             VideoCodec::H264 | VideoCodec::Hevc | VideoCodec::Av1 => {}
+        }
+        if cfg!(target_os = "ios") {
+            return match self {
+                VideoCodec::H264 => &["h264_videotoolbox"],
+                VideoCodec::Hevc => &["hevc_videotoolbox"],
+                VideoCodec::Av1
+                | VideoCodec::ProRes4444
+                | VideoCodec::Vp9Alpha
+                | VideoCodec::Mpeg4 => &[],
+            };
         }
         let macos = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
@@ -655,7 +665,7 @@ impl Family {
 /// laptops where libcuda crashes that is the usual way to say so.
 fn switched_on(encoder_name: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     let family = Family::of(encoder_name);
-    if !family.hardware() || cfg!(target_os = "android") {
+    if !family.hardware() || cfg!(any(target_os = "android", target_os = "ios")) {
         return true;
     }
     if var("CONCAT_HARDWARE_ENCODE").is_some_and(|value| value.to_string_lossy().trim() == "0") {

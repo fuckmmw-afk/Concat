@@ -245,7 +245,7 @@ enum Convention {
 /// The convention for `os`, as `std::env::consts::OS` names it.
 fn convention(os: &str) -> Convention {
     match os {
-        "macos" => Convention::Apple,
+        "macos" | "ios" => Convention::Apple,
         "windows" => Convention::Windows,
         _ => Convention::Xdg,
     }

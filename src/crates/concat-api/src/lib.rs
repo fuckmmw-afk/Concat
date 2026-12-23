@@ -812,6 +812,30 @@ impl Api {
         self.apply_doc(path, command)
     }
 
+    /// [`Api::apply`] as one move of `gesture`: every command naming it, until
+    /// [`Api::end_gesture`], is made on the document as the gesture found
+    /// it, and all of them are one step of undo.
+    pub fn apply_gesture(
+        &mut self,
+        path: &str,
+        command: &Command,
+        gesture: &str,
+    ) -> Result<EditorView, ApiError> {
+        let session = self.session_mut(path)?;
+        let command =
+            wire::to_doc(&session.document(), command).map_err(ApiError::invalid)?;
+        let change = session
+            .apply_within(Some(gesture), &command)
+            .map_err(refused)?;
+        Ok(view_of(session, change.applied.created))
+    }
+
+    /// Ends the gesture in progress on the project at `path`.
+    pub fn end_gesture(&mut self, path: &str) -> Result<(), ApiError> {
+        self.session_mut(path)?.end_gesture();
+        Ok(())
+    }
+
     /// Applies one of the document's own commands.
     pub fn apply_doc(&mut self, path: &str, command: DocCommand) -> Result<EditorView, ApiError> {
         let session = self.session_mut(path)?;
