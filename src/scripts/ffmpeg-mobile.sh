@@ -31,6 +31,9 @@ version=${FFMPEG_VERSION:-8.1.4}
 # path the engine plays through, appears.
 android_api=${ANDROID_API:-26}
 ios_min=${IPHONEOS_DEPLOYMENT_TARGET:-17.0}
+# Left set, clang builds FFmpeg's own build tools for an iPhone too, and the
+# Mac kills them as they start.
+unset IPHONEOS_DEPLOYMENT_TARGET
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 work=${FFMPEG_WORK_DIR:-$workspace/vendor/ffmpeg/src}
@@ -109,7 +112,7 @@ case "$target" in
       --ar="$(xcrun --sdk $sdk -f ar)" --nm="$(xcrun --sdk $sdk -f nm)" \
       --ranlib="$(xcrun --sdk $sdk -f ranlib)" --strip="$(xcrun --sdk $sdk -f strip)" \
       --enable-videotoolbox --enable-audiotoolbox \
-      --disable-avfoundation --disable-coreimage \
+      --disable-avfoundation --disable-coreimage --disable-metal \
       --extra-cflags="-arch arm64 $min_flag" \
       --extra-ldflags="-arch arm64 $min_flag")
     ;;
