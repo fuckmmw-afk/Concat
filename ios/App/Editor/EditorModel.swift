@@ -1,0 +1,820 @@
+import AVFoundation
+import Combine
+import SwiftUI
+
+/// The playhead by itself, so that what does not read it is not redrawn
+/// sixty times a second.
+@MainActor
+final class Playhead: ObservableObject {
+    @Published var time = 0.0
+    @Published var playing = false
+}
+
+/// What the bottom of the editor shows in place of the timeline.
+enum Panel: Equatable {
+    case speed, volume, animation, opacity, mask, adjust, background, format
+    case filters, effects, voice, transitions
+    case text, stickers, captions, sound
+}
+
+/// One open project: its edit, what is selected, and everything a tap does.
+@MainActor
+final class EditorModel: ObservableObject {
+    let path: String
+    let playhead = Playhead()
+
+    @Published var view = ProjectView()
+    @Published var selected: String?
+    @Published var panel: Panel?
+    @Published var ready = false
+    @Published var busy: String?
+    @Published var progress: Double?
+    @Published var message: String?
+    @Published var packages: [String: [Package]] = [:]
+    @Published var cards: [String: String] = [:]
+    @Published var bounds: [String: CGRect] = [:]
+    @Published var overlayPlacement: (id: String, placement: Placement)?
+
+    private(set) var preview: Preview?
+    /// Where the timeline is told to go; it listens, and scrolls.
+    let jumps = PassthroughSubject<Double, Never>()
+
+    private var link: DisplayLink?
+    private var tail: Task<Void, Never>?
+    private var saving: Task<Void, Never>?
+    private var gesture: String?
+    private var pending: JSON?
+    private var livening = false
+    private var cancelJob: (() -> Void)?
+    private var closed = false
+    private var seeking = false
+    private var nextSeek: Double?
+
+    init(path: String) { self.path = path }
+
+    var clip: Clip? { view.clip(selected) }
+    private var core: Core { .shared }
+
+    // MARK: opening and closing
+
+    func open(adding picked: [URL]) async {
+        do {
+            view = ProjectView(try await core.object("project.open", ["path": path]))
+            preview = try await core.preview(path: path)
+            ready = true
+        } catch {
+            message = "Проект не открылся: \(error.localizedDescription)"
+            return
+        }
+        link = DisplayLink { [weak self] in self?.tick() }
+        if view.clips.isEmpty, !picked.isEmpty { addPictures(picked) }
+        let wanted = Prefs.shared.linked
+        if !view.timelineId.isEmpty {
+            // Overlays and titles follow the footage they lie over.
+            let on = Do.op("setTimelineLinkage", ["timelineId": view.timelineId, "on": wanted])
+            _ = try? await core.request("edit.apply", ["path": path, "command": on])
+            if let fresh = try? await core.object("project.get", ["path": path]) { view = ProjectView(fresh) }
+        }
+        for kind in ["filter", "effect", "audio", "transition"] {
+            packages[kind] = (try? await core.list("catalogue.list", ["kind": kind]))?.map(Package.init) ?? []
+        }
+        loadCards()
+    }
+
+    private func loadCards() {
+        Task.detached(priority: .utility) {
+            let drawn = effectCards(dir: Files.cards.path)
+            let map = Dictionary(drawn.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+            await MainActor.run { [weak self] in self?.cards = map }
+        }
+    }
+
+    func close() async {
+        guard !closed else { return }
+        closed = true
+        link = nil
+        saving?.cancel()
+        await tail?.value
+        if let preview {
+            _ = try? await core.run { preview.pause(); preview.detachSurface() }
+        }
+        preview = nil
+        await writeCard()
+        do { try await core.request("project.close", ["path": path, "save": true]) } catch {
+            Log.add("проект не закрылся: \(error.localizedDescription)")
+        }
+    }
+
+    /// The home screen's card: a frame of the edit, and its length.
+    private func writeCard() async {
+        let folder = URL(fileURLWithPath: path)
+        let facts: JSON = ["duration": view.duration, "clips": view.clips.count, "name": view.name]
+        try? Data(facts.text.utf8).write(to: folder.appendingPathComponent(".concat-card.json"))
+        let picture = folder.appendingPathComponent(".concat-thumb.png")
+        guard !view.clips.isEmpty else {
+            try? FileManager.default.removeItem(at: picture)
+            return
+        }
+        let width = 360
+        let height = max(2, Int(Double(width) * Double(view.height) / Double(view.width)))
+        _ = try? await core.request("project.cover", ["path": path, "output": picture.path, "width": width, "height": height])
+    }
+
+    func save() async {
+        guard ready else { return }
+        do { try await core.request("project.save", ["path": path]) } catch {
+            Log.add("не сохранилось: \(error.localizedDescription)")
+        }
+    }
+
+    private func saveSoon() {
+        saving?.cancel()
+        saving = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.save()
+        }
+    }
+
+    /// The app leaves the screen: sound off, the edit on disk.
+    func sleep() {
+        pause()
+        core.finish("save") { [weak self] in await self?.save() }
+    }
+
+    // MARK: the clock
+
+    private func tick() {
+        guard let preview, playhead.playing else { return }
+        let now = preview.position()
+        if !preview.isPlaying() {
+            playhead.playing = false
+        }
+        playhead.time = min(now, view.duration)
+        jumps.send(playhead.time)
+    }
+
+    func togglePlay() { playhead.playing ? pause() : play() }
+
+    func play() {
+        guard let preview, view.duration > 0 else { return }
+        if playhead.time >= view.duration - 0.05 { playhead.time = 0 }
+        let from = playhead.time
+        Task {
+            _ = try? await core.run { preview.seek(seconds: from); preview.play() }
+            playhead.playing = true
+        }
+    }
+
+    func pause() {
+        guard let preview, playhead.playing else { return }
+        playhead.playing = false
+        Task {
+            _ = try? await core.run { preview.pause() }
+            playhead.time = min(preview.position(), view.duration)
+        }
+    }
+
+    /// The playhead put somewhere by a finger; the timeline is there already
+    /// unless `scroll` says to bring it.
+    func scrub(_ time: Double, scroll: Bool = false) {
+        let at = min(max(0, time), view.duration)
+        if playhead.playing { pause() }
+        playhead.time = at
+        if scroll { jumps.send(at) }
+        show(at)
+    }
+
+    /// The frame at `time` in the preview, the playhead left where it is.
+    func show(_ time: Double) {
+        nextSeek = time
+        guard !seeking, let preview else { return }
+        seeking = true
+        Task.detached { [weak self] in
+            while let at = await self?.takeSeek() { preview.seek(seconds: at) }
+        }
+    }
+
+    private func takeSeek() -> Double? {
+        defer { nextSeek = nil }
+        if nextSeek == nil { seeking = false }
+        return nextSeek
+    }
+
+    // MARK: edits
+
+    private func take(_ fresh: ProjectView) {
+        view = fresh
+        if view.clip(selected) == nil { selected = nil }
+        if playhead.time > view.duration {
+            playhead.time = view.duration
+            jumps.send(playhead.time)
+        }
+        loadBounds()
+    }
+
+    /// Runs `body` after every edit asked for before it.
+    func change(_ label: String?, _ body: @escaping @MainActor () async throws -> JSON?) {
+        endLive()
+        let before = tail
+        tail = Task { [weak self] in
+            await before?.value
+            guard let self, !self.closed || self.preview != nil else { return }
+            if let label { self.busy = label }
+            do {
+                if let reply = try await body() {
+                    await self.refresh()
+                    self.take(ProjectView(reply))
+                }
+            } catch let error as APIError where error.cancelled {
+                // Asked for.
+            } catch {
+                self.message = error.localizedDescription
+            }
+            if label != nil {
+                self.busy = nil
+                self.progress = nil
+                self.cancelJob = nil
+            }
+            self.saveSoon()
+        }
+    }
+
+    private func refresh() async {
+        guard let preview else { return }
+        do { try await core.run { try preview.refresh() } } catch {
+            Log.add("предпросмотр не обновился: \(error)")
+        }
+    }
+
+    func send(_ command: JSON) async throws -> JSON {
+        try await core.object("edit.apply", ["path": path, "command": command])
+    }
+
+    func apply(_ command: JSON, selecting: Bool = false) {
+        change(nil) { [self] in
+            let reply = try await send(command)
+            if selecting, let made = reply["createdId"] as? String {
+                view = ProjectView(reply)
+                selected = made
+            }
+            return reply
+        }
+    }
+
+    /// An edit of a finger still down: the newest wins, and all of them
+    /// until `endLive` are one step back.
+    func live(_ command: JSON) {
+        if gesture == nil { gesture = UUID().uuidString }
+        pending = command
+        guard !livening, let gesture else { return }
+        livening = true
+        Task {
+            while let command = pending {
+                pending = nil
+                do {
+                    let reply = try await core.live(path: path, command: command, gesture: self.gesture ?? gesture)
+                    await refresh()
+                    take(ProjectView(reply))
+                } catch {
+                    message = error.localizedDescription
+                }
+            }
+            livening = false
+        }
+    }
+
+    func endLive() {
+        guard gesture != nil else { return }
+        gesture = nil
+        let path = path
+        Task {
+            while livening { try? await Task.sleep(nanoseconds: 10_000_000) }
+            if gesture == nil { core.endGesture(path: path) }
+        }
+        saveSoon()
+    }
+
+    func undo() { change(nil) { [self] in try await core.object("edit.undo", ["path": path]) } }
+    func redo() { change(nil) { [self] in try await core.object("edit.redo", ["path": path]) } }
+
+    func cancelBusy() { cancelJob?() }
+
+    private func loadBounds() {
+        guard view.clips.contains(where: { $0.kind == .text || $0.kind == .shape }) else {
+            bounds = [:]
+            return
+        }
+        Task {
+            guard let list = try? await core.list("clips.bounds", ["path": path]) else { return }
+            var out: [String: CGRect] = [:]
+            for item in list {
+                out[item.str("clipId")] = CGRect(x: item.num("offsetX"), y: item.num("offsetY"),
+                                                 width: item.num("width"), height: item.num("height"))
+            }
+            bounds = out
+        }
+    }
+
+    // MARK: bringing files in
+
+    /// `file` copied into the project and into its bin; its id there.
+    private func bring(_ file: URL) async throws -> (id: String, view: ProjectView) {
+        let folder = Files.made(URL(fileURLWithPath: path).appendingPathComponent("media"))
+        var target = file
+        if !file.path.hasPrefix(folder.path) {
+            target = folder.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(file.lastPathComponent)")
+            do { try FileManager.default.moveItem(at: file, to: target) } catch {
+                try FileManager.default.copyItem(at: file, to: target)
+            }
+        }
+        let reply = try await core.object("media.import", ["path": path, "file": target.path])
+        let fresh = ProjectView(reply)
+        let id = fresh.createdId ?? fresh.media.values.first { $0.path.hasSuffix(target.lastPathComponent) }?.id
+        guard let id else { throw APIError(code: "failed", message: "Файл не добавился: \(file.lastPathComponent)") }
+        return (id, fresh)
+    }
+
+    /// The cut nearest the playhead on the main lane: where new footage goes.
+    private func insertion(in view: ProjectView) -> Double {
+        let main = view.mainClips
+        guard let under = main.first(where: { $0.contains(playhead.time) }) else { return main.last?.end ?? 0 }
+        return playhead.time - under.start < under.end - playhead.time ? under.start : under.end
+    }
+
+    func addPictures(_ files: [URL]) {
+        guard !files.isEmpty else { return }
+        change("Добавляю") { [self] in
+            var ids: [String] = []
+            var latest = view
+            for (index, file) in files.enumerated() {
+                progress = Double(index) / Double(files.count)
+                let brought = try await bring(file)
+                ids.append(brought.id)
+                latest = brought.view
+            }
+            let fresh = latest.mainClips.isEmpty
+            let start = fresh ? 0 : insertion(in: latest)
+            let track = latest.mainTrack
+            var reply = try await send(Do.addRun(ids, at: start, track: track))
+            reply = try await settlePhotos(reply, ids: Set(ids))
+            if !fresh {
+                playhead.time = start
+                jumps.send(start)
+            }
+            return reply
+        }
+    }
+
+    /// Pictures just added take the length the settings ask for.
+    private func settlePhotos(_ reply: JSON, ids: Set<String>) async throws -> JSON {
+        let seconds = Prefs.shared.photoSeconds
+        var latest = reply
+        for clip in ProjectView(reply).clips where clip.kind == .image && ids.contains(clip.mediaId) {
+            let delta = seconds - clip.duration
+            if abs(delta) > 0.01 { latest = try await send(Do.trim(clip.id, edge: "end", delta: delta, ripple: true)) }
+        }
+        return latest
+    }
+
+    /// Pictures over the main lane, at the playhead.
+    func addOverlays(_ files: [URL], scale: Double = 0.6, seconds: Double? = nil) {
+        guard !files.isEmpty else { return }
+        change("Добавляю") { [self] in
+            var reply: JSON?
+            for file in files {
+                let id = try await bring(file).id
+                reply = try await layOver(id)
+                if let made = reply?["createdId"] as? String {
+                    if let seconds, let clip = ProjectView(reply!).clip(made), abs(seconds - clip.duration) > 0.01 {
+                        _ = try await send(Do.trim(made, edge: "end", delta: seconds - clip.duration, ripple: false))
+                    }
+                    reply = try await send(Do.transform(made, Placement(scale: scale)))
+                    selected = made
+                }
+            }
+            return reply
+        }
+    }
+
+    /// One file of the bin at the playhead, off the main lane.
+    private func layOver(_ media: String) async throws -> JSON {
+        let time = playhead.time
+        let main = view.mainTrack
+        let reply = try await send(Do.addRun([media], at: time, track: nil))
+        guard let made = reply["createdId"] as? String, let clip = ProjectView(reply).clip(made),
+              main != nil, clip.trackId == main else { return reply }
+        var moved = try await send(Do.moveToNewTrack(made, start: time))
+        moved["createdId"] = made
+        return moved
+    }
+
+    func addSound(_ file: URL) {
+        change("Добавляю звук") { [self] in
+            let id = try await bring(file).id
+            let reply = try await layOver(id)
+            if let made = reply["createdId"] as? String {
+                view = ProjectView(reply)
+                selected = made
+            }
+            return reply
+        }
+    }
+
+    /// The sound of a video, without its picture.
+    func addSound(ofVideo file: URL) {
+        change("Достаю звук") { [self] in
+            let out = Files.exports.appendingPathComponent("Звук-\(UUID().uuidString.prefix(4)).m4a")
+            try await Sound.extract(from: file, to: out)
+            let reply = try await layOver(try await bring(out).id)
+            selected = reply["createdId"] as? String
+            return reply
+        }
+    }
+
+    func importSubtitles(_ file: URL) {
+        change("Читаю субтитры") { [self] in
+            try await core.object("captions.import", ["path": path, "file": file.path, "placement": "bottom", "size": "medium"])
+        }
+    }
+
+    // MARK: the selected clip
+
+    private var ripples: Bool { Prefs.shared.magnet && clip?.trackId == view.mainTrack }
+
+    func splitAtPlayhead() {
+        let time = playhead.time
+        let target = clip?.contains(time) == true ? clip : view.mainClips.first { $0.contains(time) }
+        guard let target else { return say("Поставь линию на клип, который надо разрезать") }
+        Haptic.bump()
+        apply(Do.split([target.id], at: time))
+    }
+
+    func deleteSelected() {
+        guard let clip else { return }
+        Haptic.bump()
+        let ripple = ripples
+        selected = nil
+        panel = nil
+        var gone = [clip.id]
+        if clip.trackId == view.mainTrack, let over = view.transition(before: clip) { gone.append(over.id) }
+        apply(gone.count == 1 ? Do.remove(gone, ripple: ripple)
+            : Do.batch([Do.remove([gone[1]], ripple: false), Do.remove([gone[0]], ripple: ripple)]))
+    }
+
+    func duplicate() {
+        guard let clip else { return }
+        apply(Do.op("duplicateClips", ["clipIds": [clip.id]]), selecting: true)
+    }
+
+    func toggleMute() {
+        guard let clip else { return }
+        apply(Do.update(clip.id, ["muted": !clip.muted]))
+    }
+
+    func toggleMainSound() {
+        let main = view.mainClips.filter { $0.kind == .video }
+        guard !main.isEmpty else { return }
+        let muted = main.contains { !$0.muted }
+        apply(Do.batch(main.map { Do.update($0.id, ["muted": muted]) }))
+    }
+
+    func flip() {
+        guard let clip else { return }
+        apply(Do.update(clip.id, ["flipH": !clip.flipH]))
+    }
+
+    func turn() {
+        guard let clip else { return }
+        var placement = clip.placement
+        placement.rotation = (placement.rotation + 90).truncatingRemainder(dividingBy: 360)
+        apply(Do.transform(clip.id, placement))
+    }
+
+    func resetPlacement() {
+        guard let clip else { return }
+        apply(Do.transform(clip.id, Placement()))
+    }
+
+    func detachSound() {
+        guard let clip else { return }
+        apply(Do.op("detachAudio", ["clipId": clip.id]))
+    }
+
+    func freeze() {
+        guard let clip else { return }
+        let time = playhead.time
+        let edge = 1.5 / view.fps
+        guard time > clip.start + edge, time < clip.end - edge else { return say("Поставь линию внутрь клипа") }
+        change("Стоп-кадр") { [self] in
+            try await core.object("clips.freeze", ["path": path, "clipId": clip.id, "time": time, "duration": Prefs.shared.photoSeconds])
+        }
+    }
+
+    func replace(with file: URL) {
+        guard let clip else { return }
+        change("Заменяю") { [self] in
+            let folder = Files.made(URL(fileURLWithPath: path).appendingPathComponent("media"))
+            let target = folder.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(file.lastPathComponent)")
+            try FileManager.default.moveItem(at: file, to: target)
+            return try await core.object("clips.replace", ["path": path, "clipId": clip.id, "file": target.path])
+        }
+    }
+
+    func reverse() {
+        guard let clip else { return }
+        change("Разворачиваю") { [self] in
+            let job = Job("reverse") { [weak self] event in self?.progress = event.num("fraction") }
+            cancelJob = { job.cancel("reverse.cancel") }
+            let done = try await job.run("clips.reverse", ["path": path, "clipId": clip.id])
+            return try await core.object("clips.useReversed", [
+                "path": path, "clipId": done.str("clipId"), "file": done.str("file"),
+                "sourceStart": done.num("sourceStart"), "covered": done.num("covered"),
+            ])
+        }
+    }
+
+    /// A main-lane clip lifted over the rest, or an overlay put back in line.
+    func toggleOverlay() {
+        guard let clip, let main = view.mainTrack else { return }
+        if clip.trackId == main {
+            let rest = view.mainClips.filter { $0.id != clip.id }
+            guard !rest.isEmpty else { return say("На главной дорожке должен остаться хотя бы один клип") }
+            var commands = [Do.moveToNewTrack(clip.id, start: clip.start)]
+            if Prefs.shared.magnet { commands.append(Do.move(inLine(rest, on: main))) }
+            apply(Do.batch(commands))
+        } else {
+            var order = view.mainClips
+            order.insert(clip, at: order.firstIndex { $0.start + $0.duration / 2 > clip.start } ?? order.count)
+            apply(Do.batch([Do.move(inLine(order, on: main)), Do.transform(clip.id, Placement())]))
+        }
+    }
+
+    private func inLine(_ clips: [Clip], on track: String) -> [(id: String, start: Double, track: String)] {
+        var at = 0.0
+        return clips.map { clip in
+            defer { at += clip.duration }
+            return (clip.id, at, track)
+        }
+    }
+
+    // MARK: the timeline's drags
+
+    /// The main lane in a new order, with what lies over each clip carried
+    /// along and the transitions whose cut is gone taken off.
+    func reorder(_ order: [String]) {
+        guard let main = view.mainTrack else { return }
+        let old = view.mainClips
+        guard order != old.map(\.id) else { return }
+        let byId = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
+        var moves = inLine(order.compactMap { byId[$0] }, on: main)
+        let starts = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.start) })
+        var gone: [String] = []
+        for clip in view.clips where clip.trackId != main || clip.kind == .transition {
+            if clip.kind == .transition {
+                let middle = (clip.start + clip.end) / 2
+                guard let after = old.firstIndex(where: { abs($0.start - middle) <= clip.duration / 2 + 1e-3 }), after > 0,
+                      let place = order.firstIndex(of: old[after].id), place > 0, order[place - 1] == old[after - 1].id,
+                      let start = starts[old[after].id] else {
+                    gone.append(clip.id)
+                    continue
+                }
+                moves.append((clip.id, clip.start + start - old[after].start, clip.trackId))
+            } else if Prefs.shared.linked, let under = old.first(where: { $0.contains(clip.start) }), let start = starts[under.id] {
+                moves.append((clip.id, clip.start + start - under.start, clip.trackId))
+            }
+        }
+        var commands: [JSON] = []
+        if !gone.isEmpty { commands.append(Do.remove(gone, ripple: false)) }
+        commands.append(Do.move(moves))
+        apply(Do.batch(commands))
+    }
+
+    func move(_ clip: Clip, to start: Double, track: String?) {
+        if let track {
+            apply(Do.move([(clip.id, start, track)]))
+        } else {
+            apply(Do.moveToNewTrack(clip.id, start: start))
+        }
+    }
+
+    // MARK: effects
+
+    func package(_ id: String) -> Package? {
+        for list in packages.values {
+            if let found = list.first(where: { $0.id == id }) { return found }
+        }
+        return nil
+    }
+
+    /// The links of `clip`'s chain that are of one kind of package.
+    func links(_ clip: Clip, kind: String) -> [(index: Int, link: Link, package: Package)] {
+        let chain = kind == "audio" ? clip.soundEffects : clip.effects
+        return chain.enumerated().compactMap { index, link in
+            guard let package = package(link.id), package.kind == kind, package.id != "concat.adjust" else { return nil }
+            return (index, link, package)
+        }
+    }
+
+    static func chain(_ clip: Clip, sound: Bool, _ links: [Link]) -> JSON {
+        Do.update(clip.id, [sound ? "filters" : "videoEffects": links.map(\.raw)])
+    }
+
+    /// The clip a look goes on: the selected one, else the one in view.
+    var target: Clip? {
+        clip ?? view.mainClips.first { $0.contains(playhead.time) } ?? view.mainClips.last
+    }
+
+    /// One filter (or none) in place of the one there was.
+    func setFilter(_ id: String?, on clips: [Clip]) {
+        let commands = clips.map { clip -> JSON in
+            let taken = Set(links(clip, kind: "filter").map(\.index))
+            var chain = clip.effects.enumerated().filter { !taken.contains($0.offset) }.map(\.element)
+            if let id { chain.append(.fresh(id)) }
+            return Self.chain(clip, sound: false, chain)
+        }
+        guard !commands.isEmpty else { return }
+        apply(commands.count == 1 ? commands[0] : Do.batch(commands))
+    }
+
+    /// An effect put on, or taken off when it is there.
+    func toggle(_ package: Package, on clip: Clip) {
+        let sound = package.kind == "audio"
+        var chain = sound ? clip.soundEffects : clip.effects
+        if let index = chain.firstIndex(where: { $0.id == package.id }) { chain.remove(at: index) } else { chain.append(.fresh(package.id)) }
+        apply(Self.chain(clip, sound: sound, chain))
+    }
+
+    func setParam(_ clip: Clip, sound: Bool, index: Int, key: String, value: Double) {
+        var chain = sound ? clip.soundEffects : clip.effects
+        guard chain.indices.contains(index) else { return }
+        chain[index] = chain[index].setting(key, value)
+        live(Self.chain(clip, sound: sound, chain))
+    }
+
+    /// An effect over everything beneath the playhead, as a clip of its own.
+    func addLayer(_ package: Package) {
+        let room = max(0.5, min(3, view.duration - playhead.time))
+        apply(Do.op("addLayerClip", ["start": playhead.time, "effectId": package.id, "name": package.title,
+                                     "duration": room, "sound": false]), selecting: true)
+    }
+
+    func setAdjust(_ clip: Clip, key: String, value: Double) {
+        var chain = clip.effects
+        if let index = chain.firstIndex(where: { $0.id == "concat.adjust" }) {
+            chain[index] = chain[index].setting(key, value)
+        } else {
+            chain.append(Link.fresh("concat.adjust").setting(key, value))
+        }
+        live(Self.chain(clip, sound: false, chain))
+    }
+
+    func resetAdjust(_ clip: Clip) {
+        apply(Self.chain(clip, sound: false, clip.effects.filter { $0.id != "concat.adjust" }))
+    }
+
+    /// A transition over the cut into `clip`; `id` nil takes it off.
+    func setTransition(_ id: String?, before clip: Clip, seconds: Double) {
+        var commands: [JSON] = []
+        if let old = view.transition(before: clip) { commands.append(Do.remove([old.id], ripple: false)) }
+        if let id {
+            commands.append(Do.op("addTransitionClip", [
+                "transitionId": id, "name": package(id)?.title ?? "Переход",
+                "start": max(0, clip.start - seconds / 2), "duration": seconds, "trackId": NSNull(),
+            ]))
+        }
+        guard !commands.isEmpty else { return }
+        apply(commands.count == 1 ? commands[0] : Do.batch(commands))
+        if id != nil { peek(around: clip.start, seconds: seconds) }
+    }
+
+    func setTransitionEverywhere(_ id: String, seconds: Double) {
+        var commands: [JSON] = []
+        let old = view.clips.filter { $0.kind == .transition }.map(\.id)
+        if !old.isEmpty { commands.append(Do.remove(old, ripple: false)) }
+        for clip in view.mainClips.dropFirst() {
+            commands.append(Do.op("addTransitionClip", [
+                "transitionId": id, "name": package(id)?.title ?? "Переход",
+                "start": max(0, clip.start - seconds / 2), "duration": seconds, "trackId": NSNull(),
+            ]))
+        }
+        apply(Do.batch(commands))
+    }
+
+    /// Plays just what was changed, so a choice is seen without asking.
+    private func peek(around time: Double, seconds: Double) {
+        Task {
+            await tail?.value
+            scrub(max(0, time - seconds / 2 - 0.4), scroll: true)
+            play()
+            try? await Task.sleep(nanoseconds: UInt64((seconds + 0.9) * 1_000_000_000))
+            pause()
+        }
+    }
+
+    // MARK: titles
+
+    static let freshText: JSON = [
+        "content": "Текст", "fontFamily": "Montserrat", "fontSize": 0.05, "fontWeight": 700, "color": "#ffffff", "align": "center",
+    ]
+
+    func addText() {
+        panel = .text
+        apply(Do.op("addTextClip", ["start": playhead.time, "style": Self.freshText, "above": true, "duration": 3,
+                                    "trackId": NSNull()]), selecting: true)
+    }
+
+    /// The title's look changed. A caption's look belongs to its lane, so
+    /// every caption on it changes together; its words stay its own.
+    func style(_ clip: Clip, _ patch: JSON, live isLive: Bool = false) {
+        var style = clip.text
+        for (key, value) in patch { style[key] = value }
+        var command = Do.update(clip.id, ["text": style])
+        if let look = view.tracks.first(where: { $0.id == clip.trackId })?.captions {
+            var lane = look.obj("style") ?? [:]
+            for (key, value) in patch where key != "content" { lane[key] = value }
+            let laneCommand = Do.op("setCaptionLook", ["trackId": clip.trackId, "look": look.with("style", lane)])
+            command = patch.keys.contains("content") ? Do.batch([command, laneCommand]) : laneCommand
+        }
+        isLive ? live(command) : apply(command)
+    }
+
+    // MARK: the frame
+
+    func setFormat(_ width: Int, _ height: Int) {
+        change(nil) { [self] in
+            try await core.object("project.setVideo", ["path": path, "video": [
+                "width": width, "height": height, "rateNum": view.rateNum, "rateDen": view.rateDen] as JSON])
+        }
+    }
+
+    func setBackground(_ background: JSON, live isLive: Bool = false) {
+        view.background = background
+        let command = Do.op("setTimelineBackground", ["timelineId": view.timelineId, "background": background])
+        isLive ? live(command) : apply(command)
+    }
+
+    func say(_ text: String) { message = text }
+
+    // MARK: captions
+
+    /// Hears `clips` and lays their words along the bottom.
+    func caption(_ clips: [Clip], model: String, language: String, style: String, layout: JSON?) {
+        panel = nil
+        change("Слушаю речь") { [self] in
+            var reply: JSON?
+            for (index, clip) in clips.enumerated() {
+                let share = 1 / Double(clips.count)
+                let job = Job("captions") { [weak self] event in
+                    self?.progress = (Double(index) + event.num("fraction")) * share
+                }
+                cancelJob = { job.cancel("captions.cancel") }
+                var ask: JSON = ["path": path, "clipId": clip.id, "model": model]
+                if !language.isEmpty { ask["language"] = language }
+                let done: JSON
+                do { done = try await job.run("captions.transcribe", ask) } catch let error as APIError {
+                    if error.cancelled { throw error }
+                    // One silent clip among many is no reason to stop.
+                    if clips.count == 1 { throw error }
+                    continue
+                }
+                let segments = done.list("segments").filter { !$0.str("text").trimmingCharacters(in: .whitespaces).isEmpty }
+                guard !segments.isEmpty else { continue }
+                var place: JSON = ["path": path, "clipId": clip.id, "segments": segments,
+                                   "placement": "bottom", "size": "medium", "style": style]
+                if let layout { place["layout"] = layout }
+                reply = try await core.object("captions.place", place)
+            }
+            if reply == nil { throw APIError(code: "failed", message: "Речи не слышно: субтитры делать не из чего") }
+            return reply
+        }
+    }
+}
+
+/// A display link that does not keep its owner alive.
+final class DisplayLink: NSObject {
+    private var link: CADisplayLink?
+    private let body: @MainActor () -> Void
+
+    @MainActor
+    init(_ body: @escaping @MainActor () -> Void) {
+        self.body = body
+        super.init()
+        let target = Weak(self)
+        let link = CADisplayLink(target: target, selector: #selector(Weak.fire))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    deinit { link?.invalidate() }
+
+    private final class Weak: NSObject {
+        weak var owner: DisplayLink?
+        init(_ owner: DisplayLink) { self.owner = owner }
+        @objc func fire() {
+            guard let owner else { return }
+            MainActor.assumeIsolated { owner.body() }
+        }
+    }
+}

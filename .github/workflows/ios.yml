@@ -14,35 +14,34 @@ permissions:
   contents: read
 
 jobs:
-  # The Rust engine, once for a phone and once for the simulator. Kept by a
-  # hash of its sources, so a change to the Swift alone skips it.
-  engine:
-    runs-on: ${{ matrix.runner }}
+  # The Rust engine is kept by a hash of its sources, so a change to the
+  # Swift alone skips it.
+  build:
+    runs-on: macos-26-intel
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-ios, sdk: iphoneos, runner: macos-26-intel }
-          - { target: aarch64-apple-ios-sim, sdk: iphonesimulator, runner: macos-26 }
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_2[6-9]*.app | grep -v -i beta | sort -V | tail -1)"
+          xcodebuild -version
 
       - name: Engine (cached)
         id: engine
         uses: actions/cache/restore@v4
         with:
           path: |
-            ios/Engine/${{ matrix.sdk }}
+            ios/Engine/iphoneos
             ios/Engine/Bindings
-          key: engine-${{ matrix.sdk }}-${{ hashFiles('src/**', 'ios/scripts/engine.sh', 'android-native/uniffi-bindgen/**') }}
+          key: engine-iphoneos-${{ hashFiles('src/**', 'ios/scripts/engine.sh', 'android-native/uniffi-bindgen/**') }}
 
       - name: Rust
         if: steps.engine.outputs.cache-hit != 'true'
         run: |
           channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' src/rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal
-          rustup target add ${{ matrix.target }} --toolchain "$channel"
+          rustup target add aarch64-apple-ios --toolchain "$channel"
           rustup default "$channel"
           command -v cmake
 
@@ -51,43 +50,75 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: src/vendor/ffmpeg/${{ matrix.target }}
-          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('src/scripts/ffmpeg-mobile.sh') }}
+          path: src/vendor/ffmpeg/aarch64-apple-ios
+          key: ffmpeg-aarch64-apple-ios-${{ hashFiles('src/scripts/ffmpeg-mobile.sh') }}
 
       - name: FFmpeg
         if: steps.engine.outputs.cache-hit != 'true' && steps.ffmpeg.outputs.cache-hit != 'true'
         env: { IPHONEOS_DEPLOYMENT_TARGET: "17.0" }
         run: |
-          src/scripts/ffmpeg-mobile.sh ${{ matrix.target }} > ffmpeg.log 2>&1 || { tail -60 ffmpeg.log; exit 1; }
+          src/scripts/ffmpeg-mobile.sh aarch64-apple-ios > ffmpeg.log 2>&1 || { tail -60 ffmpeg.log; exit 1; }
 
       - name: FFmpeg (save)
         if: steps.engine.outputs.cache-hit != 'true' && steps.ffmpeg.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: src/vendor/ffmpeg/${{ matrix.target }}
+          path: src/vendor/ffmpeg/aarch64-apple-ios
           key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
 
       - uses: Swatinem/rust-cache@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
           workspaces: src
-          key: ${{ matrix.target }}
+          key: aarch64-apple-ios
           cache-on-failure: true
 
       - name: Engine
         if: steps.engine.outputs.cache-hit != 'true'
-        run: ios/scripts/engine.sh ${{ matrix.target }}
+        run: ios/scripts/engine.sh aarch64-apple-ios
 
       - name: Engine (save)
         if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            ios/Engine/${{ matrix.sdk }}
+            ios/Engine/iphoneos
             ios/Engine/Bindings
           key: ${{ steps.engine.outputs.cache-primary-key }}
 
+      - name: Cache DerivedData
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}-cache/dd
+          key: dd-iphoneos-${{ github.sha }}
+          restore-keys: dd-iphoneos-
+
+      - name: Generate project
+        run: |
+          curl -fsSL --retry 5 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          cd ios && /tmp/xcodegen/xcodegen/bin/xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild -project ios/Skleyka.xcodeproj -scheme Skleyka -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$GITHUB_WORKSPACE-cache/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
+            build > build.log 2>&1 || true
+          grep -E "(error|warning):" -A3 build.log | sort -u | head -150 || true
+          grep -q "BUILD SUCCEEDED" build.log || { tail -30 build.log; exit 1; }
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R "$GITHUB_WORKSPACE-cache/dd/Build/Products/Release-iphoneos/Skleyka.app" Payload/
+          otool -l Payload/Skleyka.app/Frameworks/libconcat_mobile.dylib | grep -A4 LC_BUILD_VERSION
+          otool -L Payload/Skleyka.app/Skleyka | grep concat
+          zip -qry Skleyka.ipa Payload
+          ls -la Skleyka.ipa
+
       - uses: actions/upload-artifact@v4
         with:
-          name: engine-${{ matrix.sdk }}
-          path: ios/Engine
+          name: Skleyka-unsigned-ipa
+          path: Skleyka.ipa

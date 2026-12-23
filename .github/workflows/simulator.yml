@@ -1,0 +1,119 @@
+name: Simulator
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", "src/**", "android-native/uniffi-bindgen/**", ".github/workflows/simulator.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The Rust engine is kept by a hash of its sources, so a change to the
+  # Swift alone skips it.
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_2[6-9]*.app | grep -v -i beta | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Engine (cached)
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ios/Engine/iphonesimulator
+            ios/Engine/Bindings
+          key: engine-iphonesimulator-${{ hashFiles('src/**', 'ios/scripts/engine.sh', 'android-native/uniffi-bindgen/**') }}
+
+      - name: Rust
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' src/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup target add aarch64-apple-ios-sim --toolchain "$channel"
+          rustup default "$channel"
+          command -v cmake
+
+      - name: FFmpeg (cached)
+        id: ffmpeg
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: src/vendor/ffmpeg/aarch64-apple-ios-sim
+          key: ffmpeg-aarch64-apple-ios-sim-${{ hashFiles('src/scripts/ffmpeg-mobile.sh') }}
+
+      - name: FFmpeg
+        if: steps.engine.outputs.cache-hit != 'true' && steps.ffmpeg.outputs.cache-hit != 'true'
+        env: { IPHONEOS_DEPLOYMENT_TARGET: "17.0" }
+        run: |
+          src/scripts/ffmpeg-mobile.sh aarch64-apple-ios-sim > ffmpeg.log 2>&1 || { tail -60 ffmpeg.log; exit 1; }
+
+      - name: FFmpeg (save)
+        if: steps.engine.outputs.cache-hit != 'true' && steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src/vendor/ffmpeg/aarch64-apple-ios-sim
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          workspaces: src
+          key: aarch64-apple-ios-sim
+          cache-on-failure: true
+
+      - name: Engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: ios/scripts/engine.sh aarch64-apple-ios-sim
+
+      - name: Engine (save)
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ios/Engine/iphonesimulator
+            ios/Engine/Bindings
+          key: ${{ steps.engine.outputs.cache-primary-key }}
+
+      - name: Cache DerivedData
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}-cache/dd
+          key: dd-iphonesimulator-${{ github.sha }}
+          restore-keys: dd-iphonesimulator-
+
+      - name: Generate project
+        run: |
+          curl -fsSL --retry 5 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          cd ios && /tmp/xcodegen/xcodegen/bin/xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild -project ios/Skleyka.xcodeproj -scheme Skleyka -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$GITHUB_WORKSPACE-cache/dd" \
+            CODE_SIGN_IDENTITY=- \
+            DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
+            build > build.log 2>&1 || true
+          grep -E "(error|warning):" -A3 build.log | sort -u | head -150 || true
+          grep -q "BUILD SUCCEEDED" build.log || { tail -30 build.log; exit 1; }
+
+      - name: Pictures
+        run: ios/scripts/shots.sh "$GITHUB_WORKSPACE-cache/dd/Build/Products/Release-iphonesimulator/Skleyka.app" shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
