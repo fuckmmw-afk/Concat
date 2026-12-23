@@ -8,6 +8,7 @@ struct SkleykaApp: App {
         let fonts = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? []
         fonts.forEach { CTFontManagerRegisterFontsForURL($0 as CFURL, .process, nil) }
         Sound.session()
+        Task { @MainActor in Cards.shared.load() }
         _ = Core.shared
         Log.add("запуск, iOS \(UIDevice.current.systemVersion)")
         #if targetEnvironment(simulator)

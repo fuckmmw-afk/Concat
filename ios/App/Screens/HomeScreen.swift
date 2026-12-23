@@ -178,7 +178,13 @@ struct HomeScreen: View {
         }
         .tint(.white)
         .overlay { if let working { BusyView(title: working, progress: nil, cancel: {}) } }
-        .onAppear { library.refresh() }
+        .onAppear {
+            library.refresh()
+            Cards.shared.load()
+            #if targetEnvironment(simulator)
+            Demo.settings = { settings = $0 }
+            #endif
+        }
         .sheet(isPresented: $picking) {
             LibraryPicker(done: { files in
                 picking = false

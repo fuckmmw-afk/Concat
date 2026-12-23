@@ -31,7 +31,6 @@ final class EditorModel: ObservableObject {
     @Published var progress: Double?
     @Published var message: String?
     @Published var packages: [String: [Package]] = [:]
-    @Published var cards: [String: String] = [:]
     @Published var bounds: [String: CGRect] = [:]
 
     private(set) var preview: Preview?
@@ -75,15 +74,6 @@ final class EditorModel: ObservableObject {
         }
         for kind in ["filter", "effect", "audio", "transition"] {
             packages[kind] = (try? await core.list("catalogue.list", ["kind": kind]))?.map(Package.init) ?? []
-        }
-        loadCards()
-    }
-
-    private func loadCards() {
-        Task.detached(priority: .utility) {
-            let drawn = effectCards(dir: Files.cards.path)
-            let map = Dictionary(drawn.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
-            await MainActor.run { [weak self] in self?.cards = map }
         }
     }
 

@@ -16,8 +16,10 @@ all=[d for r,l in sorted(json.load(sys.stdin)['devices'].items()) if 'iOS' in r 
 best=[d for d in all if d['name'].endswith('Pro')] or all
 print(best[-1]['udid'])")
 xcrun simctl boot "$device"; xcrun simctl bootstatus "$device" -b >/dev/null
+# No lesson over the keyboard.
+xcrun simctl spawn "$device" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
 xcrun simctl install "$device" "$app"
-xcrun simctl launch --console-pty "$device" "$id" -demo /tmp/demo > "$out/console.txt" 2>&1 &
+xcrun simctl launch --console-pty "$device" "$id" -demo /tmp/demo -AppleLanguages "(ru)" -AppleLocale ru_RU > "$out/console.txt" 2>&1 &
 data=$(xcrun simctl get_app_container "$device" "$id" data)
 last=""
 for _ in $(seq 1 600); do

@@ -13,6 +13,8 @@ struct EditorScreen: View {
     @State private var typing = false
     @State private var cut: String?
     @State private var loadingFiles = false
+    /// How much of the screen above the home bar the keyboard covers.
+    @State private var keyboard: CGFloat = 0
 
     enum Sheet: Identifiable {
         case add, overlay, replace, soundOfVideo, soundFile, subtitles, crop
@@ -31,15 +33,23 @@ struct EditorScreen: View {
             topBar
             stage
             Transport(model: model, playhead: model.playhead)
-            bottom.frame(height: 312)
+            bottom.frame(height: bottomHeight)
         }
         .background(Theme.back.ignoresSafeArea())
         .overlay { if let busy = model.busy ?? (loadingFiles ? "Беру файлы из Фото" : nil) { BusyView(title: busy, progress: model.progress, cancel: model.cancelBusy) } }
         .overlay(alignment: .top) { toast }
         .ignoresSafeArea(.keyboard)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+            let covered = (window?.bounds.height ?? end.maxY) - end.minY - (window?.safeAreaInsets.bottom ?? 0)
+            withAnimation(.easeOut(duration: 0.25)) { keyboard = max(0, covered) }
+        }
         .task {
             #if targetEnvironment(simulator)
             Demo.model = model
+            Demo.export = { exporting = $0 }
+            Demo.leave = { leave() }
             #endif
             await model.open(adding: picked)
         }
@@ -48,6 +58,11 @@ struct EditorScreen: View {
         .sheet(item: $sheet) { sheet in content(sheet) }
         .fullScreenCover(isPresented: $exporting) { ExportScreen(model: model) { exporting = false } }
         .statusBarHidden(false)
+    }
+
+    /// The text panel stands on the keyboard: its title and its field show.
+    private var bottomHeight: CGFloat {
+        model.panel == .text && keyboard > 0 ? max(312, keyboard + 132) : 312
     }
 
     // MARK: top
@@ -135,7 +150,7 @@ struct EditorScreen: View {
 
     @ViewBuilder private var bottom: some View {
         if let panel = model.panel {
-            PanelView(model: model, panel: panel, cut: cut, typing: $typing) { sheet = $0 }
+            PanelView(model: model, panel: panel, cut: cut, typing: $typing, keyboard: keyboard > 0) { sheet = $0 }
         } else {
             VStack(spacing: 0) {
                 TimelineView(model: model, onAdd: { sheet = .add }, onCut: { clip in

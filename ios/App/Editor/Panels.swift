@@ -6,6 +6,7 @@ struct PanelView: View {
     let panel: Panel
     let cut: String?
     @Binding var typing: Bool
+    let keyboard: Bool
     let open: (EditorScreen.Sheet) -> Void
 
     var body: some View {
@@ -31,6 +32,12 @@ struct PanelView: View {
     private func done() {
         Haptic.tick()
         model.endLive()
+        // With the keyboard up this puts it away, and the looks under it show.
+        if keyboard {
+            typing = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            return
+        }
         model.panel = nil
         typing = false
     }
@@ -408,6 +415,7 @@ extension EditorModel {
 /// Packages as pictures, by category.
 private struct PackageGrid: View {
     @ObservedObject var model: EditorModel
+    @ObservedObject private var cards = Cards.shared
     let kind: String
     let chosen: Set<String>
     var none: (() -> Void)?
@@ -441,7 +449,7 @@ private struct PackageGrid: View {
             VStack(spacing: 5) {
                 ZStack {
                     Theme.raised
-                    if let package, let path = model.cards[package.id], let image = CardCache.image(path) {
+                    if let package, let path = cards.paths[package.id], let image = CardCache.image(path) {
                         Image(uiImage: image).resizable().scaledToFill()
                     } else {
                         Image(systemName: package == nil ? "nosign" : kind == "audio" ? "waveform" : "sparkles").foregroundStyle(Theme.dim)
@@ -455,6 +463,45 @@ private struct PackageGrid: View {
             .frame(width: 76)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The packages' pictures. The engine draws them once, on the first run, and
+/// takes a while over it: each is shown as soon as its file is there.
+@MainActor
+final class Cards: ObservableObject {
+    static let shared = Cards()
+    @Published private(set) var paths: [String: String] = [:]
+    private var drawing = false
+
+    func load() {
+        guard !drawing else { return }
+        drawing = true
+        let look = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.found()
+                try? await Task.sleep(nanoseconds: 700_000_000)
+            }
+        }
+        Task {
+            let drawn = await Task.detached(priority: .utility) { effectCards(dir: Files.cards.path) }.value
+            look.cancel()
+            paths = Dictionary(drawn.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+            // None drawn: the next editor opened tries again.
+            drawing = !drawn.isEmpty
+        }
+    }
+
+    /// Cards are named "<package>-<sixteen hex digits>.jpg".
+    private func found() {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: Files.cards.path)) ?? []
+        var now: [String: String] = [:]
+        for name in names where name.hasSuffix(".jpg") {
+            let stem = name.dropLast(4)
+            guard stem.count > 17, stem.dropLast(16).last == "-" else { continue }
+            now[String(stem.dropLast(17))] = Files.cards.appendingPathComponent(name).path
+        }
+        if now != paths { paths = now }
     }
 }
 
