@@ -5,9 +5,11 @@ on:
     branches: [main]
     paths: ["ios/**", "src/**", "android-native/uniffi-bindgen/**", ".github/workflows/simulator.yml"]
   workflow_dispatch:
+    inputs:
+      runner: { type: string, default: macos-26 }
 
 concurrency:
-  group: simulator-${{ github.ref }}
+  group: simulator-${{ github.ref }}-${{ inputs.runner }}
   cancel-in-progress: true
 
 permissions:
@@ -17,7 +19,7 @@ jobs:
   # The Rust engine is kept by a hash of its sources, so a change to the
   # Swift alone skips it.
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
