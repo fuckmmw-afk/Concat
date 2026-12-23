@@ -17,14 +17,14 @@ jobs:
   # The Rust engine, once for a phone and once for the simulator. Kept by a
   # hash of its sources, so a change to the Swift alone skips it.
   engine:
-    runs-on: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-ios, sdk: iphoneos }
-          - { target: aarch64-apple-ios-sim, sdk: iphonesimulator }
+          - { target: aarch64-apple-ios, sdk: iphoneos, runner: macos-26-intel }
+          - { target: aarch64-apple-ios-sim, sdk: iphonesimulator, runner: macos-26 }
     steps:
       - uses: actions/checkout@v4
 
