@@ -33,7 +33,6 @@ final class EditorModel: ObservableObject {
     @Published var packages: [String: [Package]] = [:]
     @Published var cards: [String: String] = [:]
     @Published var bounds: [String: CGRect] = [:]
-    @Published var overlayPlacement: (id: String, placement: Placement)?
 
     private(set) var preview: Preview?
     /// Where the timeline is told to go; it listens, and scrolls.
@@ -68,10 +67,9 @@ final class EditorModel: ObservableObject {
         }
         link = DisplayLink { [weak self] in self?.tick() }
         if view.clips.isEmpty, !picked.isEmpty { addPictures(picked) }
-        let wanted = Prefs.shared.linked
         if !view.timelineId.isEmpty {
-            // Overlays and titles follow the footage they lie over.
-            let on = Do.op("setTimelineLinkage", ["timelineId": view.timelineId, "on": wanted])
+            // Overlays, titles and transitions follow the footage under them.
+            let on = Do.op("setTimelineLinkage", ["timelineId": view.timelineId, "on": true])
             _ = try? await core.request("edit.apply", ["path": path, "command": on])
             if let fresh = try? await core.object("project.get", ["path": path]) { view = ProjectView(fresh) }
         }
@@ -453,13 +451,13 @@ final class EditorModel: ObservableObject {
     func deleteSelected() {
         guard let clip else { return }
         Haptic.bump()
-        let ripple = ripples
+        let main = clip.trackId == view.mainTrack
+        let commands = main && ripples
+            ? [Do.remove([clip.id], ripple: false)] + arrange(view.mainClips.filter { $0.id != clip.id })
+            : [Do.remove([clip.id], ripple: false)]
         selected = nil
         panel = nil
-        var gone = [clip.id]
-        if clip.trackId == view.mainTrack, let over = view.transition(before: clip) { gone.append(over.id) }
-        apply(gone.count == 1 ? Do.remove(gone, ripple: ripple)
-            : Do.batch([Do.remove([gone[1]], ripple: false), Do.remove([gone[0]], ripple: ripple)]))
+        apply(commands.count == 1 ? commands[0] : Do.batch(commands))
     }
 
     func duplicate() {
@@ -541,12 +539,12 @@ final class EditorModel: ObservableObject {
             let rest = view.mainClips.filter { $0.id != clip.id }
             guard !rest.isEmpty else { return say("На главной дорожке должен остаться хотя бы один клип") }
             var commands = [Do.moveToNewTrack(clip.id, start: clip.start)]
-            if Prefs.shared.magnet { commands.append(Do.move(inLine(rest, on: main))) }
+            if Prefs.shared.magnet { commands += arrange(rest) }
             apply(Do.batch(commands))
         } else {
             var order = view.mainClips
             order.insert(clip, at: order.firstIndex { $0.start + $0.duration / 2 > clip.start } ?? order.count)
-            apply(Do.batch([Do.move(inLine(order, on: main)), Do.transform(clip.id, Placement())]))
+            apply(Do.batch(arrange(order) + [Do.transform(clip.id, Placement())]))
         }
     }
 
@@ -560,34 +558,41 @@ final class EditorModel: ObservableObject {
 
     // MARK: the timeline's drags
 
-    /// The main lane in a new order, with what lies over each clip carried
-    /// along and the transitions whose cut is gone taken off.
-    func reorder(_ order: [String]) {
-        guard let main = view.mainTrack else { return }
+    /// The main lane with exactly `order` on it, end to end, what lies over
+    /// each clip carried along, and the transitions whose cut is gone taken
+    /// off.
+    private func arrange(_ order: [Clip]) -> [JSON] {
+        guard let main = view.mainTrack else { return [] }
         let old = view.mainClips
-        guard order != old.map(\.id) else { return }
-        let byId = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
-        var moves = inLine(order.compactMap { byId[$0] }, on: main)
+        var moves = inLine(order, on: main)
         let starts = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.start) })
+        let ids = order.map(\.id)
         var gone: [String] = []
-        for clip in view.clips where clip.trackId != main || clip.kind == .transition {
+        for clip in view.clips where starts[clip.id] == nil {
             if clip.kind == .transition {
                 let middle = (clip.start + clip.end) / 2
-                guard let after = old.firstIndex(where: { abs($0.start - middle) <= clip.duration / 2 + 1e-3 }), after > 0,
-                      let place = order.firstIndex(of: old[after].id), place > 0, order[place - 1] == old[after - 1].id,
-                      let start = starts[old[after].id] else {
+                let after = old.firstIndex { abs($0.start - middle) <= clip.duration / 2 + 1e-3 } ?? 0
+                if after > 0, let start = starts[old[after].id], let place = ids.firstIndex(of: old[after].id),
+                   place > 0, ids[place - 1] == old[after - 1].id {
+                    moves.append((clip.id, clip.start + start - old[after].start, clip.trackId))
+                } else {
                     gone.append(clip.id)
-                    continue
                 }
-                moves.append((clip.id, clip.start + start - old[after].start, clip.trackId))
-            } else if Prefs.shared.linked, let under = old.first(where: { $0.contains(clip.start) }), let start = starts[under.id] {
+            } else if clip.trackId != main, let under = old.first(where: { $0.contains(clip.start) }), let start = starts[under.id] {
                 moves.append((clip.id, clip.start + start - under.start, clip.trackId))
             }
         }
         var commands: [JSON] = []
         if !gone.isEmpty { commands.append(Do.remove(gone, ripple: false)) }
-        commands.append(Do.move(moves))
-        apply(Do.batch(commands))
+        if !moves.isEmpty { commands.append(Do.move(moves)) }
+        return commands
+    }
+
+    func reorder(_ order: [String]) {
+        let old = view.mainClips
+        guard order != old.map(\.id) else { return }
+        let byId = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
+        apply(Do.batch(arrange(order.compactMap { byId[$0] })))
     }
 
     func move(_ clip: Clip, to start: Double, track: String?) {

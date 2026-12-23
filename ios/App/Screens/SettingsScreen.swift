@@ -11,7 +11,6 @@ struct SettingsScreen: View {
             Form {
                 Section("Монтаж") {
                     Toggle("Смыкать клипы", isOn: $prefs.magnet)
-                    Toggle("Текст и звук едут за клипом", isOn: $prefs.linked)
                     Toggle("Прилипание", isOn: $prefs.snapping)
                     if prefs.snapping {
                         Dial(title: "Сила прилипания", value: prefs.snapDistance, range: 4...24, neutral: 10, show: { "\(Int($0))" }, change: { prefs.snapDistance = $0 })
@@ -107,9 +106,9 @@ struct AboutScreen: View {
                 LabeledContent("Движок", value: "Concat 0.2.14")
             }
             Section {
-                Link("Исходный код", destination: URL(string: "https://github.com/fuckmmw-afk/Concat")!)
-                Link("Оригинальный Concat", destination: URL(string: "https://github.com/jub0t/Concat")!)
-                Link("Лицензия AGPL-3.0", destination: URL(string: "https://www.gnu.org/licenses/agpl-3.0.html")!)
+                SwiftUI.Link("Исходный код", destination: URL(string: "https://github.com/fuckmmw-afk/Concat")!)
+                SwiftUI.Link("Оригинальный Concat", destination: URL(string: "https://github.com/jub0t/Concat")!)
+                SwiftUI.Link("Лицензия AGPL-3.0", destination: URL(string: "https://www.gnu.org/licenses/agpl-3.0.html")!)
             } footer: {
                 Text("«Склейка» — неофициальная сборка для айфона на движке открытого редактора Concat. Авторы Concat её не выпускают и за неё не отвечают. Внутри также FFmpeg (LGPL), whisper.cpp и ONNX Runtime (MIT).")
             }

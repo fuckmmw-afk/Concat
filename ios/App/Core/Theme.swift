@@ -26,18 +26,6 @@ enum Clock {
     }
 }
 
-extension View {
-    /// Liquid Glass where the system has it, frosted where it does not.
-    @ViewBuilder
-    func glass(_ shape: some Shape = Capsule()) -> some View {
-        if #available(iOS 26, *) {
-            glassEffect(.regular.interactive(), in: shape)
-        } else {
-            background(.ultraThinMaterial, in: shape)
-        }
-    }
-}
-
 /// A slider that says when the finger is off it.
 struct Dial: View {
     let title: String

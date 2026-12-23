@@ -217,11 +217,6 @@ struct Package: Identifiable {
     }
 }
 
-struct Segment {
-    var raw: JSON
-    var text: String
-}
-
 /// The commands `edit.apply` takes.
 enum Do {
     static func op(_ name: String, _ fields: JSON) -> JSON { fields.with("op", name) }

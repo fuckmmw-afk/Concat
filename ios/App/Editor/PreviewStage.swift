@@ -190,9 +190,9 @@ final class StageView: UIView, UIGestureRecognizerDelegate {
         if clip.kind == .text || clip.kind == .shape {
             let painted = model.bounds[clip.id] ?? CGRect(x: 0, y: 0, width: 0.4, height: 0.12)
             let px = painted.minX * frame.width * place.scale, py = painted.minY * frame.height * place.scale
-            return Quad(centre: CGPoint(x: anchor.x + px * cos(angle) - py * sin(angle), y: anchor.y + px * sin(angle) + py * cos(angle)),
-                        size: CGSize(width: painted.width * frame.width * place.scale, height: painted.height * frame.height * place.scale),
-                        angle: angle, anchor: anchor)
+            let turned = CGPoint(x: px * cos(angle) - py * sin(angle), y: px * sin(angle) + py * cos(angle))
+            let size = CGSize(width: painted.width * frame.width * place.scale, height: painted.height * frame.height * place.scale)
+            return Quad(centre: CGPoint(x: anchor.x + turned.x, y: anchor.y + turned.y), size: size, angle: angle, anchor: anchor)
         }
         let media = model.view.media[clip.mediaId]
         let source = media.map(\.size).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? model.view.size
@@ -217,7 +217,7 @@ final class StageView: UIView, UIGestureRecognizerDelegate {
             return
         }
         let place = held?.clip.id == clip.id ? held!.now : clip.placement
-        let quad = quad(clip, place)
+        let quad = self.quad(clip, place)
         let path = CGMutablePath()
         path.addLines(between: [quad.corner(-1, -1), quad.corner(1, -1), quad.corner(1, 1), quad.corner(-1, 1)])
         path.closeSubpath()

@@ -277,7 +277,6 @@ final class Prefs: ObservableObject {
     @Published var snapping: Bool { didSet { store.set(snapping, forKey: "snapping") } }
     @Published var snapDistance: Double { didSet { store.set(snapDistance, forKey: "snapDistance") } }
     @Published var magnet: Bool { didSet { store.set(magnet, forKey: "magnet") } }
-    @Published var linked: Bool { didSet { store.set(linked, forKey: "linked") } }
     @Published var photoSeconds: Double { didSet { store.set(photoSeconds, forKey: "photoSeconds") } }
     @Published var exportSide: Int { didSet { store.set(exportSide, forKey: "exportSide") } }
     @Published var exportRate: Int { didSet { store.set(exportRate, forKey: "exportRate") } }
@@ -290,7 +289,7 @@ final class Prefs: ObservableObject {
 
     private init() {
         store.register(defaults: [
-            "haptics": true, "snapping": true, "snapDistance": 10.0, "magnet": true, "linked": true, "photoSeconds": 3.0,
+            "haptics": true, "snapping": true, "snapDistance": 10.0, "magnet": true, "photoSeconds": 3.0,
             "exportSide": 1080, "exportRate": 0, "exportQuality": 1, "saveToPhotos": true,
             "captionModel": "base", "captionLanguage": "ru", "captionStyle": "concat.classic", "captionLayout": "short",
         ])
@@ -298,7 +297,6 @@ final class Prefs: ObservableObject {
         snapping = store.bool(forKey: "snapping")
         snapDistance = store.double(forKey: "snapDistance")
         magnet = store.bool(forKey: "magnet")
-        linked = store.bool(forKey: "linked")
         photoSeconds = store.double(forKey: "photoSeconds")
         exportSide = store.integer(forKey: "exportSide")
         exportRate = store.integer(forKey: "exportRate")
