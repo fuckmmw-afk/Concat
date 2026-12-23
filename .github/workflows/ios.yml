@@ -1,0 +1,93 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", "src/**", "android-native/uniffi-bindgen/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The Rust engine, once for a phone and once for the simulator. Kept by a
+  # hash of its sources, so a change to the Swift alone skips it.
+  engine:
+    runs-on: macos-26
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-ios, sdk: iphoneos }
+          - { target: aarch64-apple-ios-sim, sdk: iphonesimulator }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Engine (cached)
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ios/Engine/${{ matrix.sdk }}
+            ios/Engine/Bindings
+          key: engine-${{ matrix.sdk }}-${{ hashFiles('src/**', 'ios/scripts/engine.sh', 'android-native/uniffi-bindgen/**') }}
+
+      - name: Rust
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' src/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup target add ${{ matrix.target }} --toolchain "$channel"
+          rustup default "$channel"
+          command -v cmake
+
+      - name: FFmpeg (cached)
+        id: ffmpeg
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: src/vendor/ffmpeg/${{ matrix.target }}
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('src/scripts/ffmpeg-mobile.sh') }}
+
+      - name: FFmpeg
+        if: steps.engine.outputs.cache-hit != 'true' && steps.ffmpeg.outputs.cache-hit != 'true'
+        env: { IPHONEOS_DEPLOYMENT_TARGET: "17.0" }
+        run: |
+          src/scripts/ffmpeg-mobile.sh ${{ matrix.target }} > ffmpeg.log 2>&1 || { tail -60 ffmpeg.log; exit 1; }
+
+      - name: FFmpeg (save)
+        if: steps.engine.outputs.cache-hit != 'true' && steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src/vendor/ffmpeg/${{ matrix.target }}
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          workspaces: src
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: ios/scripts/engine.sh ${{ matrix.target }}
+
+      - name: Engine (save)
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ios/Engine/${{ matrix.sdk }}
+            ios/Engine/Bindings
+          key: ${{ steps.engine.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.sdk }}
+          path: ios/Engine
