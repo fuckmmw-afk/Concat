@@ -337,7 +337,9 @@ final class StageView: UIView, UIGestureRecognizerDelegate {
         switch pinch.state {
         case .began: begin(pinch)
         case .changed:
-            held?.now.scale = min(8, max(0.05, (held?.start.scale ?? 1) * pinch.scale))
+            guard var now = held else { return }
+            now.now.scale = min(8, max(0.05, now.start.scale * pinch.scale))
+            held = now
             push()
         case .ended, .cancelled, .failed: finish()
         default: break
@@ -348,7 +350,9 @@ final class StageView: UIView, UIGestureRecognizerDelegate {
         switch turn.state {
         case .began: begin(turn)
         case .changed:
-            held?.now.rotation = square((held?.start.rotation ?? 0) + turn.rotation * 180 / .pi)
+            guard var now = held else { return }
+            now.now.rotation = square(now.start.rotation + turn.rotation * 180 / .pi)
+            held = now
             push()
         case .ended, .cancelled, .failed: finish()
         default: break
