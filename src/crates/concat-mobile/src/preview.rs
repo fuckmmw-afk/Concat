@@ -192,7 +192,7 @@ impl Preview {
 }
 
 /// The API, whatever an earlier panic left of its lock.
-fn lock(api: &Mutex<Api>) -> std::sync::MutexGuard<'_, Api> {
+fn lock<T>(api: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     api.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
