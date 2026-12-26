@@ -9,6 +9,10 @@ ffmpeg -v error -y -f lavfi -i testsrc2=s=1080x1920:r=30:d=6 -f lavfi -i sine=44
 ffmpeg -v error -y -f lavfi -i testsrc2=s=1080x1920:r=30:d=6 -f lavfi -i sine=440:d=6 -c:v libx264 -pix_fmt yuv420p -c:a aac /tmp/demo/1.mp4
 ffmpeg -v error -y -f lavfi -i mandelbrot=s=1280x720:r=30 -t 5 -c:v libx264 -pix_fmt yuv420p /tmp/demo/2.mp4
 ffmpeg -v error -y -f lavfi -i "gradients=s=1200x1600:c0=orange:c1=purple" -frames:v 1 /tmp/demo/3.jpg
+# MOV with a silent PCM track first and an audible stereo AAC alternative.
+ffmpeg -v error -y -i /tmp/demo/1.mp4 -f lavfi -i anullsrc=r=48000:cl=stereo:d=6 \
+  -map 0:v -map 1:a -map 0:a -c:v copy -c:a:0 pcm_s16le -c:a:1 aac -ac:a:1 2 /tmp/demo/1.mov \
+  && rm /tmp/demo/1.mp4
 ls -la /tmp/demo
 device=$(xcrun simctl list devices available -j | python3 -c "
 import json,sys

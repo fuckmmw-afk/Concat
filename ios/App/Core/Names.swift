@@ -403,6 +403,10 @@ enum Names {
         let low = text.lowercased()
         if low.contains("no space") { return "На айфоне кончилось место" }
         if low.contains("cancelled") || low.contains("canceled") { return "Отменено" }
+        if low.contains("decoder not found") || low.contains("open decoder failed") {
+            let file = text.split(separator: "/").last.map { String($0.prefix(while: { $0 != ":" })) } ?? ""
+            return "Не удалось декодировать дорожку в файле " + file
+        }
         if low.contains("no such file") || low.contains("not found") { return "Файл не найден: \(text)" }
         if low.contains("network") || low.contains("connect") || low.contains("dns") { return "Нет связи: \(text)" }
         if low.contains("no sound") || low.contains("no audio") { return "В этом клипе нет звука" }

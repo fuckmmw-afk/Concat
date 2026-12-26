@@ -133,7 +133,9 @@ struct ExportScreen: View {
         cover = UIImage(contentsOfFile: file.path)
     }
 
-    private func start() {
+    private func start() { start(repair: true) }
+
+    private func start(repair: Bool) {
         step = .running("Готовлю", 0)
         let quality = qualities[min(2, prefs.exportQuality)]
         let name = model.view.name.replacingOccurrences(of: "/", with: "-")
@@ -164,6 +166,13 @@ struct ExportScreen: View {
                 Haptic.bump()
             } catch let error as APIError where error.cancelled {
                 step = .choose
+            } catch let error as APIError where repair && error.message.contains("Не удалось декодировать") {
+                step = .running("Восстанавливаю звук", 0)
+                do {
+                    if try await model.repairMovies(failure: error.message) {
+                        start(repair: false)
+                    } else { step = .failed(error.message) }
+                } catch { step = .failed(error.localizedDescription) }
             } catch {
                 step = .failed(error.localizedDescription)
             }

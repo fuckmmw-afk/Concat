@@ -60,6 +60,11 @@ final class EditorModel: ObservableObject {
     func open(adding picked: [URL]) async {
         do {
             view = ProjectView(try await core.object("project.open", ["path": path]))
+            if !view.clips.isEmpty {
+                busy = "Проверяю звук"
+                defer { busy = nil }
+                do { _ = try await repairMovies() } catch { Log.add("Проверка MOV: " + error.localizedDescription) }
+            }
             Sound.session()
             preview = try await core.preview(path: path)
             if let preview { previewSound.update(preview) }
@@ -326,6 +331,31 @@ final class EditorModel: ObservableObject {
 
     // MARK: bringing files in
 
+    /// Re-link a compatible copy without changing clip IDs, trims or edits.
+    @discardableResult
+    func repairMovies(failure: String? = nil) async throws -> Bool {
+        let used = Set(view.clips.map(\.mediaId))
+        var changes: [JSON] = []
+        for media in view.media.values where used.contains(media.id) && media.kind == "video" {
+            let file = URL(fileURLWithPath: media.path)
+            if let failure, !failure.contains(file.lastPathComponent) { continue }
+            do {
+                let output = try await MovieAudio.compatible(file, force: failure != nil)
+                guard output != file else { continue }
+                changes.append(Do.op("updateMediaPath", ["mediaId": media.id, "newPath": output.path]))
+            } catch {
+                Log.add("Проверка звука: " + error.localizedDescription)
+                if failure != nil { throw error }
+            }
+        }
+        guard !changes.isEmpty else { return false }
+        let reply = try await send(Do.batch(changes))
+        if preview != nil { await refresh() }
+        take(ProjectView(reply))
+        try await core.request("project.save", ["path": path])
+        return true
+    }
+
     /// `file` copied into the project and into its bin; its id there.
     private func bring(_ file: URL) async throws -> (id: String, view: ProjectView) {
         let folder = Files.made(URL(fileURLWithPath: path).appendingPathComponent("media"))
@@ -336,6 +366,8 @@ final class EditorModel: ObservableObject {
                 try FileManager.default.copyItem(at: file, to: target)
             }
         }
+        do { target = try await MovieAudio.compatible(target) }
+        catch { Log.add("Импортирую оригинал: " + error.localizedDescription) }
         let reply = try await core.object("media.import", ["path": path, "file": target.path])
         let fresh = ProjectView(reply)
         let id = fresh.createdId ?? fresh.media.values.first { $0.path.hasSuffix(target.lastPathComponent) }?.id
@@ -525,7 +557,8 @@ final class EditorModel: ObservableObject {
             let folder = Files.made(URL(fileURLWithPath: path).appendingPathComponent("media"))
             let target = folder.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(file.lastPathComponent)")
             try FileManager.default.moveItem(at: file, to: target)
-            return try await core.object("clips.replace", ["path": path, "clipId": clip.id, "file": target.path])
+            let movie = (try? await MovieAudio.compatible(target)) ?? target
+            return try await core.object("clips.replace", ["path": path, "clipId": clip.id, "file": movie.path])
         }
     }
 

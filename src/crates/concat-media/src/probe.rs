@@ -179,12 +179,19 @@ pub(crate) fn audio_stream_index(
     input: &ffmpeg::format::context::Input,
     wanted: Option<usize>,
 ) -> Option<usize> {
+    // Camera MOVs may put spatial audio ahead of a compatible stereo
+    // track. Keep an unsupported stream only if there is no alternative,
+    // so callers still report the decoder failure instead of silent output.
+    let supported = |stream: &ffmpeg::format::stream::Stream<'_>| {
+        is_audio(stream) && ffmpeg::codec::decoder::find(stream.parameters().id()).is_some()
+    };
     if let Some(index) = wanted
-        && input.stream(index).as_ref().is_some_and(is_audio)
+        && input.stream(index).as_ref().is_some_and(supported)
     {
         return Some(index);
     }
-    input.streams().find(is_audio).map(|stream| stream.index())
+    input.streams().find(supported).or_else(|| input.streams().find(is_audio))
+        .map(|stream| stream.index())
 }
 
 fn video_stream(
