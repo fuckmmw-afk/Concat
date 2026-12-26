@@ -25,10 +25,10 @@ private enum Look {
 
     static func color(_ clip: Clip, captions: Bool) -> UIColor {
         switch clip.kind {
-        case .audio, .soundLayer: return UIColor(red: 0.13, green: 0.40, blue: 0.72, alpha: 1)
-        case .text: return captions ? UIColor(red: 0.62, green: 0.42, blue: 0.12, alpha: 1) : UIColor(red: 0.74, green: 0.36, blue: 0.22, alpha: 1)
-        case .shape: return UIColor(red: 0.65, green: 0.28, blue: 0.45, alpha: 1)
-        case .layer: return UIColor(red: 0.42, green: 0.30, blue: 0.72, alpha: 1)
+        case .audio, .soundLayer: return UIColor(white: 0.28, alpha: 1)
+        case .text: return UIColor(white: captions ? 0.34 : 0.39, alpha: 1)
+        case .shape: return UIColor(white: 0.32, alpha: 1)
+        case .layer: return UIColor(white: 0.23, alpha: 1)
         default: return UIColor(white: 0.2, alpha: 1)
         }
     }
@@ -291,10 +291,10 @@ final class TimelineUIView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
             let clip = cutClips[index]
             button.isHidden = x(clip.duration) < 20 || model.selected != nil
             let used = model.view.transition(before: clip) != nil
-            button.backgroundColor = used ? Theme.uiAccent : .white
+            button.backgroundColor = used ? .white : .darkGray
             let sign = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
             button.setImage(UIImage(systemName: used ? "arrow.left.arrow.right" : "plus", withConfiguration: sign), for: .normal)
-            button.tintColor = used ? .white : .black
+            button.tintColor = used ? .black : .white
             button.accessibilityLabel = "Переход"
             button.frame = CGRect(x: x(clip.start) - 12, y: Look.ruler + (Look.main - 24) / 2, width: 24, height: 24)
             canvas.bringSubviewToFront(button)

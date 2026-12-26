@@ -53,6 +53,12 @@ enum Demo {
         await step("04-filters", 6)
         if let clip = model.target { model.setFilter("concat.teal-orange", on: [clip]) }
         await step("05-filter-on")
+        model.panel = .palette
+        await step("05-palette")
+        model.panel = .cutout
+        await step("05-cutout")
+        model.panel = .noise
+        await step("05-noise")
         model.panel = .adjust
         await step("06-adjust")
         model.panel = .speed

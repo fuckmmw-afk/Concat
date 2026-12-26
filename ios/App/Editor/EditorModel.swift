@@ -13,7 +13,7 @@ final class Playhead: ObservableObject {
 /// What the bottom of the editor shows in place of the timeline.
 enum Panel: Equatable {
     case speed, volume, animation, opacity, mask, adjust, background, format
-    case filters, effects, voice, transitions
+    case filters, effects, voice, transitions, cutout, noise, palette
     case text, stickers, captions, sound
 }
 
@@ -509,6 +509,45 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    func isolate(_ clip: Clip) {
+        guard let media = view.media[clip.mediaId] else { return }
+        pause()
+        change("Удаляю фон") { [self] in
+            let video = clip.kind == .video
+            let folder = Files.made(URL(fileURLWithPath: path).appendingPathComponent("media"))
+            let file = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(video ? "mov" : "png")
+            let source = URL(fileURLWithPath: media.path)
+            let task = Task.detached(priority: .userInitiated) { () throws -> JSON in
+                if video { return try await Isolation.movie(source, to: file) }
+                try Isolation.photo(source, to: file)
+                return [:]
+            }
+            cancelJob = { task.cancel() }
+            do {
+                var item = try await task.value
+                if task.isCancelled { throw CancellationError() }
+                item["path"] = file.path
+                item["name"] = "Без фона · " + clip.name
+                if !video {
+                    item["kind"] = "image"
+                    item["hasAudio"] = false
+                    item["width"] = Int(media.size.width)
+                    item["height"] = Int(media.size.height)
+                }
+                var chain = clip.effects.filter { $0.id != "concat.chroma-key" }
+                if video { chain.insert(Link.fresh("concat.chroma-key").setting("color", 0x00ff00ff), at: 0) }
+                let replace = Do.op("replaceClipMedia", ["clipId": clip.id, "item": item])
+                let reply = try await send(Do.batch([replace, Self.chain(clip, sound: false, chain)]))
+                panel = nil
+                return reply
+            } catch {
+                try? FileManager.default.removeItem(at: file)
+                if task.isCancelled { return nil }
+                throw error
+            }
+        }
+    }
+
     func reverse() {
         guard let clip else { return }
         change("Разворачиваю") { [self] in
@@ -721,7 +760,7 @@ final class EditorModel: ObservableObject {
 
     /// The title's look changed. A caption's look belongs to its lane, so
     /// every caption on it changes together; its words stay its own.
-    func style(_ clip: Clip, _ patch: JSON, live isLive: Bool = false) {
+    func style(_ clip: Clip, _ patch: JSON, live isLive: Bool = false, font: UserFont? = nil) {
         var style = clip.text
         for (key, value) in patch { style[key] = value }
         var command = Do.update(clip.id, ["text": style])
@@ -730,6 +769,16 @@ final class EditorModel: ObservableObject {
             for (key, value) in patch where key != "content" { lane[key] = value }
             let laneCommand = Do.op("setCaptionLook", ["trackId": clip.trackId, "look": look.with("style", lane)])
             command = patch.keys.contains("content") ? Do.batch([command, laneCommand]) : laneCommand
+        }
+        if let font {
+            let folder = Files.made(URL(fileURLWithPath: path).appendingPathComponent("fonts"))
+            let file = folder.appendingPathComponent(font.id)
+            do {
+                if !FileManager.default.fileExists(atPath: file.path) {
+                    try FileManager.default.copyItem(at: font.url, to: file)
+                }
+                command = Do.batch([Do.op("addFont", ["family": font.family, "path": file.path]), command])
+            } catch { say(error.localizedDescription); return }
         }
         isLive ? live(command) : apply(command)
     }

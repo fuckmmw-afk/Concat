@@ -110,7 +110,7 @@ struct ExportScreen: View {
     private func big(_ title: String, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
             Text(title).font(.headline).frame(maxWidth: .infinity).frame(height: 54)
-                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 16))
+                .foregroundStyle(.black).background(Theme.accent, in: RoundedRectangle(cornerRadius: 16))
         }
     }
 

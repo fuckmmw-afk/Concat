@@ -84,8 +84,7 @@ struct EditorScreen: View {
             Button { model.pause(); exporting = true } label: {
                 Text("Экспорт").font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16).frame(height: 34)
-                    .foregroundStyle(.white)
-                    .background(Theme.accent, in: Capsule())
+                    .foregroundStyle(.black).background(Theme.accent, in: Capsule())
             }
             .disabled(model.view.clips.isEmpty)
             .opacity(model.view.clips.isEmpty ? 0.4 : 1)
@@ -168,7 +167,7 @@ struct EditorScreen: View {
         guard let panel = model.panel else { return }
         let clip = model.clip
         switch panel {
-        case .speed, .volume, .animation, .opacity, .mask, .voice:
+        case .speed, .volume, .animation, .opacity, .mask, .voice, .noise, .cutout:
             if clip == nil { model.panel = nil }
         case .text:
             if let clip, clip.kind != .text { model.panel = nil }
@@ -338,23 +337,27 @@ struct Toolbar: View {
         let remove = Tool(title: "Удалить", icon: "trash", act: model.deleteSelected)
         let copy = Tool(title: "Копия", icon: "plus.square.on.square", act: model.duplicate)
         let volume = Tool(title: "Громкость", icon: "speaker.wave.2", act: panel(.volume))
+        let noise = Tool(title: "Шумоподавление", icon: "waveform.badge.minus", act: panel(.noise))
         let speed = Tool(title: "Скорость", icon: "speedometer", act: panel(.speed))
         let animation = Tool(title: "Анимация", icon: "wand.and.rays", act: panel(.animation))
         let opacity = Tool(title: "Прозрачность", icon: "circle.lefthalf.filled", act: panel(.opacity))
         switch clip.kind {
         case .text:
-            return [Tool(title: "Стиль", icon: "textformat", act: panel(.text)), split, remove, animation, copy, opacity]
+            return [Tool(title: "Стиль", icon: "textformat", act: panel(.text)), Tool(title: "Эффекты", icon: "sparkles", act: panel(.effects)), split, remove, animation, copy, opacity]
         case .shape:
             return [split, remove, animation, copy, opacity]
         case .audio, .soundLayer:
-            return [split, volume, remove, speed, Tool(title: "Эффекты", icon: "waveform", act: panel(.voice)), copy]
+            return [split, volume, noise, remove, speed, Tool(title: "Эффекты", icon: "waveform", act: panel(.voice)), copy]
         case .layer:
             return [Tool(title: "Настроить", icon: "slider.horizontal.3", act: panel(.effects)), split, remove, copy]
         default: break
         }
         var tools = [split]
         let video = clip.kind == .video
-        if video { tools += [speed, volume] }
+        if video { tools += [speed, volume, noise] }
+        if video || clip.kind == .image {
+            tools.append(Tool(title: "Удалить фон", icon: "person.crop.rectangle", act: panel(.cutout)))
+        }
         tools += [
             remove, animation,
             Tool(title: "Фильтры", icon: "camera.filters", act: panel(.filters)),

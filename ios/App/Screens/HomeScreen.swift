@@ -153,7 +153,7 @@ struct HomeScreen: View {
                             Text("Новый проект").font(.title3.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity).frame(height: 112)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 24))
+                        .foregroundStyle(.black).background(Theme.accent, in: RoundedRectangle(cornerRadius: 24))
                     }
                     .buttonStyle(.plain)
                     if library.projects.isEmpty {

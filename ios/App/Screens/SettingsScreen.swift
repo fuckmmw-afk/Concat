@@ -42,7 +42,7 @@ struct SettingsScreen: View {
                         }
                         .buttonStyle(.borderless)
                     }
-                    if let error = models.error { Text(error).font(.footnote).foregroundStyle(.orange) }
+                    if let error = models.error { Text(error).font(.footnote).foregroundStyle(.white) }
                 } header: { Text("Модели для субтитров") } footer: { Text("Речь распознаётся на самом айфоне, в интернет ничего не уходит.") }
                 Section {
                     Button("Очистить кэш (\(Files.megabytes(cache)))") {

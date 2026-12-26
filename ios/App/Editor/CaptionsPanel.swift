@@ -119,7 +119,7 @@ struct CaptionsPanel: View {
                 if model.clip?.kind == .video {
                     Toggle("Только выбранный клип", isOn: $onlyClip).font(.subheadline).tint(Theme.accent).padding(.horizontal, 16)
                 }
-                if let error = models.error { Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal, 16) }
+                if let error = models.error { Text(error).font(.footnote).foregroundStyle(.white).padding(.horizontal, 16) }
                 Button(action: go) {
                     Group {
                         if models.loading != nil {
@@ -131,7 +131,7 @@ struct CaptionsPanel: View {
                         }
                     }
                     .font(.headline).frame(maxWidth: .infinity).frame(height: 48)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.black).background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
                 .disabled(models.loading != nil || clips.isEmpty || chosen == nil)

@@ -17,7 +17,7 @@ struct SkleykaApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { Root().preferredColorScheme(.dark) }
+        WindowGroup { Root().preferredColorScheme(.dark).tint(.white) }
     }
 }
 

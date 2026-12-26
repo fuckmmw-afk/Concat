@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum Theme {
-    static let uiBack = UIColor(red: 0.055, green: 0.055, blue: 0.063, alpha: 1)
-    static let uiAccent = UIColor(red: 1.0, green: 0.36, blue: 0.23, alpha: 1)
+    static let uiBack = UIColor(white: 0.045, alpha: 1)
+    static let uiAccent = UIColor.white
     static let back = Color(uiColor: uiBack)
     static let accent = Color(uiColor: uiAccent)
     static let panel = Color(white: 0.105)

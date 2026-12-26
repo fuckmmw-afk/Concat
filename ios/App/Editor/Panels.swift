@@ -17,7 +17,7 @@ struct PanelView: View {
                 Button { done() } label: {
                     Image(systemName: "checkmark").font(.system(size: 16, weight: .bold))
                         .frame(width: 44, height: 34)
-                        .background(Theme.accent, in: Capsule())
+                        .foregroundStyle(.black).background(Theme.accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Готово")
@@ -52,6 +52,9 @@ struct PanelView: View {
         case .adjust: return "Коррекция"
         case .background: return "Фон"
         case .format: return "Формат"
+        case .noise: return "Шумоподавление звука"
+        case .cutout: return "Удалить фон"
+        case .palette: return "Палитра"
         case .filters: return "Фильтры"
         case .effects: return "Эффекты"
         case .voice: return "Эффекты звука"
@@ -77,6 +80,9 @@ struct PanelView: View {
         case .adjust: if let clip = model.target { AdjustPanel(model: model, clip: clip) }
         case .background: BackgroundPanel(model: model)
         case .format: FormatPanel(model: model)
+        case .noise: if let clip = model.clip { NoisePanel(model: model, clip: clip) }
+        case .cutout: if let clip = model.clip { CutoutPanel(model: model, clip: clip) }
+        case .palette: if let clip = model.target { PalettePanel(model: model, clip: clip).id(clip.id) }
         case .filters: FiltersPanel(model: model)
         case .effects: EffectsPanel(model: model, kind: "effect")
         case .voice: EffectsPanel(model: model, kind: "audio")
@@ -381,7 +387,7 @@ private struct FormatPanel: View {
                         VStack(spacing: 8) {
                             let scale = 52 / max(format.width, format.height)
                             RoundedRectangle(cornerRadius: 5)
-                                .strokeBorder(now == format.name ? Theme.accent : .white, lineWidth: 2)
+                                .strokeBorder(now == format.name ? Theme.accent : Theme.dim, lineWidth: 2)
                                 .frame(width: format.width * scale, height: format.height * scale)
                                 .frame(width: 64, height: 58)
                             Text(format.name).font(.subheadline.weight(.semibold)).monospacedDigit()
@@ -420,15 +426,35 @@ private struct PackageGrid: View {
     let chosen: Set<String>
     var none: (() -> Void)?
     let tap: (Package) -> Void
+    @AppStorage("favoriteFilters") private var saved = ""
+    private var favorites: Set<String> { Set(saved.split(separator: "|").map(String.init)) }
+    private func star(_ package: Package) -> some View {
+        let on = favorites.contains(package.id)
+        return Button {
+            var next = favorites
+            if on { next.remove(package.id) } else { next.insert(package.id) }
+            saved = next.sorted().joined(separator: "|")
+            Haptic.tick()
+        } label: {
+            Image(systemName: on ? "star.fill" : "star")
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 26, height: 26).background(.black.opacity(0.7), in: Circle())
+                .frame(width: 36, height: 36).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(on ? "Убрать из избранного" : "В избранное")
+    }
     @State private var category: String?
 
     var body: some View {
         let all = (model.packages[kind] ?? []).filter { $0.id != "concat.adjust" }
         let categories = all.reduce(into: [String]()) { if !$0.contains($1.category) { $0.append($1.category) } }
-        let shown = category.map { wanted in all.filter { $0.category == wanted } } ?? all
+        let shown = category.map { wanted in all.filter { wanted == "*" ? favorites.contains($0.id) : $0.category == wanted } } ?? all
         VStack(spacing: 10) {
             Row {
                 Chip(title: "Все", on: category == nil) { category = nil }
+                if kind == "filter" {
+                    Chip(title: "Избранное", icon: "star.fill", on: category == "*") { category = "*" }
+                    Chip(title: "Палитра", icon: "paintpalette", on: false) { model.panel = .palette }
+                }
                 ForEach(categories, id: \.self) { item in
                     Chip(title: Names.category(item), on: category == item) { category = item }
                 }
@@ -436,7 +462,13 @@ private struct PackageGrid: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 8) {
                     if let none { card("Нет", nil, chosen.isEmpty, none) }
-                    ForEach(shown) { package in card(package.title, package, chosen.contains(package.id)) { tap(package) } }
+                    if category == "*" && shown.isEmpty {
+                        Text("Нажми ☆ на фильтре").font(.footnote).foregroundStyle(Theme.dim)
+                    }
+                    ForEach(shown) { package in
+                        card(package.title, package, chosen.contains(package.id)) { tap(package) }
+                            .overlay(alignment: .topTrailing) { if kind == "filter" { star(package) } }
+                    }
                 }
                 .padding(.horizontal, 16)
             }
@@ -704,7 +736,7 @@ private struct SoundPanel: View {
                         }
                         .padding(.horizontal, 40)
                     Button { stop() } label: {
-                        Image(systemName: "stop.fill").font(.title2).frame(width: 68, height: 68).background(.red, in: Circle())
+                        Image(systemName: "stop.fill").font(.title2).frame(width: 68, height: 68).foregroundStyle(.black).background(.white, in: Circle())
                     }
                     .buttonStyle(.plain).accessibilityLabel("Остановить запись")
                 }

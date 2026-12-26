@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A title: its words, a ready look, a font, colours.
 struct TextPanel: View {
@@ -7,6 +8,8 @@ struct TextPanel: View {
     @State private var page = "look"
     @State private var words = ""
     @State private var editing: String?
+    @State private var importing = false
+    @State private var custom: [UserFont] = []
     @FocusState private var focused: Bool
 
     static let fonts: [(name: String, weight: Int)] = [
@@ -46,11 +49,19 @@ struct TextPanel: View {
                     Text("Шрифт").tag("font")
                     Text("Цвет").tag("color")
                     Text("Размер").tag("size")
+                    Text("FX").tag("fx")
                 }
                 .pickerStyle(.segmented).padding(.horizontal, 16)
-                pages(clip)
+                ScrollView { VStack(spacing: 12) { pages(clip) } }
             }
-            .onAppear { load(clip) }
+            .onAppear { load(clip); custom = UserFont.all() }
+            .fileImporter(isPresented: $importing, allowedContentTypes: ["ttf", "otf"].compactMap { UTType(filenameExtension: $0) }) { result in
+                do {
+                    let font = try UserFont.load(result.get())
+                    custom = UserFont.all()
+                    select(font, clip)
+                } catch { model.say(error.localizedDescription) }
+            }
             .onChange(of: clip.id) { load(clip) }
             .onChange(of: typing) { _, now in if now { focused = true } }
         } else {
@@ -59,6 +70,10 @@ struct TextPanel: View {
                 Chip(title: "Добавить текст", icon: "plus", on: true, tap: model.addText)
             }
         }
+    }
+
+    private func select(_ font: UserFont, _ clip: Clip) {
+        model.style(clip, ["fontFamily": font.family, "fontWeight": font.weight, "italic": font.italic], font: font)
     }
 
     private func load(_ clip: Clip) {
@@ -75,6 +90,23 @@ struct TextPanel: View {
         switch page {
         case "font":
             Row {
+                Button { focused = false; importing = true } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "plus").frame(width: 76, height: 56)
+                            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12))
+                        Text("TTF / OTF").font(.caption2)
+                    }
+                }.buttonStyle(.plain)
+                ForEach(custom) { font in
+                    Button { select(font, clip) } label: {
+                        VStack(spacing: 5) {
+                            Text("Абв Aa").font(.custom(font.face, size: 20)).frame(width: 96, height: 56)
+                                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12))
+                                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(style.str("fontFamily") == font.family ? .white : .clear, lineWidth: 2) }
+                            Text(font.face).font(.caption2).lineLimit(1).frame(width: 96)
+                        }
+                    }.buttonStyle(.plain)
+                }
                 ForEach(Self.fonts, id: \.name) { font in
                     let on = style.str("fontFamily") == font.name
                     Button {
@@ -99,6 +131,8 @@ struct TextPanel: View {
                 Chip(title: "Курсив", icon: "italic", on: style.flag("italic")) { model.style(clip, ["italic": !style.flag("italic")]) }
                 Chip(title: "Черта", icon: "underline", on: style.flag("underline")) { model.style(clip, ["underline": !style.flag("underline")]) }
             }
+        case "fx":
+            TextEffects(model: model, clip: clip)
         case "color":
             line("Буквы") { Swatches(colors: Self.colors, chosen: style.str("color")) { model.style(clip, ["color": $0]) } }
             line("Обводка") {
@@ -176,5 +210,30 @@ private struct LookSample: View {
         .shadow(color: patch.flag("shadow") ? .black : .clear, radius: 2, x: 1, y: 2)
         .padding(.horizontal, 7).padding(.vertical, 3)
         .background(plate.isEmpty ? .clear : Color(hex: plate), in: RoundedRectangle(cornerRadius: 5))
+    }
+}
+
+private struct TextEffects: View {
+    @ObservedObject var model: EditorModel
+    let clip: Clip
+    private let ids = ["concat.glow", "concat.glitch", "concat.chromatic-aberration", "concat.pixelate", "concat.gaussian-blur"]
+    var body: some View {
+        VStack(spacing: 12) {
+            Row {
+                Chip(title: "Тень", on: clip.text.flag("shadow")) { model.style(clip, ["shadow": !clip.text.flag("shadow")]) }
+                Chip(title: "Зачеркнуть", on: clip.text.flag("strikethrough")) {
+                    model.style(clip, ["strikethrough": !clip.text.flag("strikethrough")])
+                }
+                ForEach(ids, id: \.self) { id in
+                    if let package = model.package(id) {
+                        Chip(title: package.title, on: clip.effects.contains { $0.id == id }) { model.toggle(package, on: clip) }
+                    }
+                }
+            }
+            Dial(title: "Межбуквенный интервал", value: clip.text.num("tracking"), range: 0...0.03, neutral: 0,
+                 show: { "\(Int(($0 * 1000).rounded()))" }, change: { model.style(clip, ["tracking": $0], live: true) },
+                 end: model.endLive).padding(.horizontal)
+            Chip(title: "Настроить эффекты", icon: "slider.horizontal.3", on: false) { model.panel = .effects }
+        }
     }
 }
