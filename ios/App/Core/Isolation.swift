@@ -20,7 +20,7 @@ enum Isolation {
 
     // Render a temporary green screen. The editor keys it before grading,
     // so the normal preview and export pipelines composite it identically.
-    static func movie(_ source: URL, to output: URL) async throws -> JSON {
+    static func movie(_ source: URL, to output: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> JSON {
         let asset = AVURLAsset(url: source)
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
             throw APIError(code: "video", message: "Не удалось подготовить видео")
@@ -49,6 +49,13 @@ enum Isolation {
         })
         session.outputURL = output
         session.outputFileType = .mov
+        let monitor = Task {
+            while !Task.isCancelled {
+                await progress(Double(session.progress))
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+        }
+        defer { monitor.cancel() }
         await withTaskCancellationHandler(operation: { await session.export() }, onCancel: { session.cancelExport() })
         try Task.checkCancellation()
         guard session.status == .completed else {

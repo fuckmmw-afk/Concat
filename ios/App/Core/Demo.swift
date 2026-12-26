@@ -53,6 +53,12 @@ enum Demo {
         await step("04-filters", 6)
         if let clip = model.target { model.setFilter("concat.teal-orange", on: [clip]) }
         await step("05-filter-on")
+        if let clip = model.target {
+            let tone = Link.fresh("concat.duotone").setting("shadows", 0x172047ff)
+                .setting("highlights", 0xffc398ff).setting("amount", 60)
+            model.apply(Do.batch([EditorModel.chain(clip, sound: false, clip.effects + [tone]),
+                                  EditorModel.chain(clip, sound: true, [.fresh("concat.denoise")])]))
+        }
         model.panel = .palette
         await step("05-palette")
         model.panel = .cutout
@@ -71,6 +77,13 @@ enum Demo {
         await step("09-text-typed")
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         await step("09-text-looks")
+        if let clip = model.clip, let glow = model.package("concat.glow"),
+           let file = Bundle.main.url(forResource: "Lobster-Regular", withExtension: "ttf"),
+           let font = try? UserFont.load(file) {
+            model.style(clip, ["fontFamily": font.family, "fontWeight": font.weight, "tracking": 0.003], font: font)
+            model.toggle(glow, on: clip)
+            await step("09-font-fx")
+        }
         model.panel = nil
         model.selected = nil
         if model.view.mainClips.count > 1 { model.setTransition("concat.dissolve", before: model.view.mainClips[1], seconds: 0.6) }

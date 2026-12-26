@@ -513,12 +513,16 @@ final class EditorModel: ObservableObject {
         guard let media = view.media[clip.mediaId] else { return }
         pause()
         change("Удаляю фон") { [self] in
+            progress = 0
             let video = clip.kind == .video
             let folder = Files.made(URL(fileURLWithPath: path).appendingPathComponent("media"))
             let file = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(video ? "mov" : "png")
             let source = URL(fileURLWithPath: media.path)
+            let report: @MainActor (Double) -> Void = { [weak self] value in
+                if self?.busy == "Удаляю фон" { self?.progress = value }
+            }
             let task = Task.detached(priority: .userInitiated) { () throws -> JSON in
-                if video { return try await Isolation.movie(source, to: file) }
+                if video { return try await Isolation.movie(source, to: file, progress: report) }
                 try Isolation.photo(source, to: file)
                 return [:]
             }
