@@ -46,6 +46,11 @@ enum Demo {
         guard let model else { return await step("failed-open") }
         try? await Task.sleep(nanoseconds: 4_000_000_000)
         await step("02-editor")
+        model.play()
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        Log.add("Проверка аудио: iOS=\(model.previewSound.playbackSeconds), видео=\(model.playhead.time)")
+        model.pause()
+        try? await Task.sleep(nanoseconds: 500_000_000)
         model.scrub(1, scroll: true)
         model.selected = model.view.mainClips.first?.id
         await step("03-selected")
@@ -105,8 +110,10 @@ enum Demo {
         export?(true)
         await step("17-export")
         export?(false)
+        model.scrub(0, scroll: true)
         model.play()
         await step("18-playing", 3)
+        Log.add("Проверка микшера: peak=\(model.preview?.stats().audioPeak ?? -1)")
         model.pause()
         await model.save()
         let output = Files.documents.appendingPathComponent("demo.mp4")

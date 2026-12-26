@@ -22,6 +22,8 @@ enum Panel: Equatable {
 final class EditorModel: ObservableObject {
     let path: String
     let playhead = Playhead()
+    let previewSound = PreviewSound()
+    private var playRequest = 0
 
     @Published var view = ProjectView()
     @Published var selected: String?
@@ -58,7 +60,9 @@ final class EditorModel: ObservableObject {
     func open(adding picked: [URL]) async {
         do {
             view = ProjectView(try await core.object("project.open", ["path": path]))
+            Sound.session()
             preview = try await core.preview(path: path)
+            if let preview { previewSound.update(preview) }
             ready = true
         } catch {
             message = "Проект не открылся: \(error.localizedDescription)"
@@ -80,10 +84,12 @@ final class EditorModel: ObservableObject {
     func close() async {
         guard !closed else { return }
         closed = true
+        playRequest += 1
         link = nil
         saving?.cancel()
         await tail?.value
         if let preview {
+            previewSound.clear(preview)
             _ = try? await core.run { preview.pause(); preview.detachSurface() }
         }
         preview = nil
@@ -136,7 +142,10 @@ final class EditorModel: ObservableObject {
         guard let preview, playhead.playing else { return }
         let now = preview.position()
         if !preview.isPlaying() {
+            previewSound.pause(preview)
             playhead.playing = false
+        } else {
+            previewSound.follow(preview, at: now)
         }
         playhead.time = min(now, view.duration)
         jumps.send(playhead.time)
@@ -148,14 +157,22 @@ final class EditorModel: ObservableObject {
         guard let preview, view.duration > 0 else { return }
         if playhead.time >= view.duration - 0.05 { playhead.time = 0 }
         let from = playhead.time
+        Sound.session()
+        playRequest += 1
+        let request = playRequest
         Task {
             _ = try? await core.run { preview.seek(seconds: from); preview.play() }
+            guard request == playRequest, !closed else { return }
+            previewSound.play(preview, from: from)
             playhead.playing = true
         }
     }
 
     func pause() {
-        guard let preview, playhead.playing else { return }
+        playRequest += 1
+        guard let preview else { return }
+        previewSound.pause(preview)
+        guard playhead.playing || preview.isPlaying() else { return }
         playhead.playing = false
         Task {
             _ = try? await core.run { preview.pause() }
@@ -230,7 +247,10 @@ final class EditorModel: ObservableObject {
 
     private func refresh() async {
         guard let preview else { return }
-        do { try await core.run { try preview.refresh() } } catch {
+        do {
+            try await core.run { try preview.refresh() }
+            previewSound.update(preview)
+        } catch {
             Log.add("предпросмотр не обновился: \(error)")
         }
     }

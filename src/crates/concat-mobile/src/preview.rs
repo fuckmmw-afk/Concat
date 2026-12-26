@@ -29,6 +29,7 @@ pub struct Preview {
     /// Where the last clip ends, in seconds, as of the last refresh: read
     /// on every frame of the transport, so never by locking the API.
     duration_bits: AtomicU64,
+    direct_audio: Mutex<String>,
 }
 
 impl Preview {
@@ -52,6 +53,7 @@ impl Preview {
             playback,
             renderer,
             duration_bits: AtomicU64::new(0f64.to_bits()),
+            direct_audio: Mutex::new(String::new()),
         });
         preview.refresh()?;
         Ok(preview)
@@ -80,6 +82,25 @@ impl Preview {
         );
         let clips = Arc::new(clips);
         let specs = audio_specs(&clips);
+        // Use the exporter's exact audible spans, including detached audio,
+        // lane mute and trim. Keep processed mixes on the engine.
+        #[cfg(target_os = "ios")]
+        {
+            let plain = specs.iter().all(|s| {
+                s.bus.is_none() && s.chain.is_empty() && s.tempo.is_empty()
+                    && s.volume_curve.is_empty() && s.speed == 1.0 && s.volume <= 1.0
+                    && s.fade_in == 0.0 && s.fade_out == 0.0
+            });
+            *lock(&self.direct_audio) = if plain && !specs.is_empty() {
+                let spans: Vec<_> = specs.iter().map(|s| serde_json::json!({
+                    "path": s.path, "start": s.start, "duration": s.duration,
+                    "offset": s.source_start, "volume": s.volume
+                })).collect();
+                serde_json::Value::Array(spans).to_string()
+            } else {
+                String::new()
+            };
+        }
         self.playback
             .set_clips(std::path::PathBuf::from(session.path()), specs);
         self.renderer.edit(clips, session.frame());
@@ -90,6 +111,16 @@ impl Preview {
         // The frame at the playhead, as the edit now is.
         self.renderer.seek(self.playback.position_now());
         Ok(())
+    }
+
+    /// Native audio sources for a simple edit, or empty for a processed mix.
+    pub fn direct_audio(&self) -> String {
+        lock(&self.direct_audio).clone()
+    }
+
+    /// The phone is playing the sound itself. The video clock still runs.
+    pub fn mute_mixer(&self, muted: bool) {
+        self.playback.set_muted(muted);
     }
 
     /// Where the last clip ends, in seconds, as of the last refresh.
@@ -163,4 +194,10 @@ impl Preview {
 /// The API, whatever an earlier panic left of its lock.
 fn lock(api: &Mutex<Api>) -> std::sync::MutexGuard<'_, Api> {
     api.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.playback.shutdown();
+    }
 }

@@ -540,6 +540,7 @@ struct Shared {
     /// being rebuilt - the clock runs on the wall's time instead, so Play
     /// plays, in silence.
     driven: AtomicBool,
+    closed: AtomicBool,
     /// Silent while set: the clock runs on, the speakers say nothing. A
     /// voiceover takes the picture without the timeline's sound, so the
     /// speakers do not bleed into the microphone.
@@ -568,6 +569,7 @@ impl Shared {
             epoch: std::time::Instant::now(),
             playing: AtomicBool::new(false),
             driven: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             peak_left: AtomicU32::new(0),
             peak_right: AtomicU32::new(0),
@@ -870,7 +872,7 @@ impl Playback {
             std::thread::Builder::new()
                 .name("transport-events".into())
                 .spawn(move || {
-                    loop {
+                    while !shared.closed.load(Ordering::Acquire) {
                         std::thread::sleep(std::time::Duration::from_millis(33));
                         if shared.playing.load(Ordering::Relaxed) {
                             events.position(shared.position());
@@ -907,6 +909,16 @@ impl Playback {
         }
 
         Ok(playback)
+    }
+
+    /// A phone preview owns its own stream. Release it and its worker
+    /// references when closing a project, even when the queue is idle.
+    pub fn shutdown(&self) {
+        self.pause();
+        let mut jobs = locked(&self.queue.jobs);
+        self.shared.closed.store(true, Ordering::Release);
+        jobs.clear();
+        self.queue.available.notify_all();
     }
 
     /// Starts playing from `position` seconds.
@@ -1126,6 +1138,9 @@ fn decode_worker(playback: &Arc<Playback>) {
         let job = {
             let mut jobs = locked(&playback.queue.jobs);
             loop {
+                if playback.shared.closed.load(Ordering::Acquire) {
+                    return;
+                }
                 // Newest first: pop from the back where set_clips pushes.
                 match jobs.pop_back() {
                     Some(job) => break job,
@@ -1547,7 +1562,7 @@ fn supervise_stream(
     let mut backoff = std::time::Duration::from_secs(1);
     let mut reported_missing = false;
 
-    loop {
+    while !shared.closed.load(Ordering::Acquire) {
         let host = cpal::default_host();
         let built = host
             .default_output_device()
@@ -1574,7 +1589,7 @@ fn supervise_stream(
                 // in system settings).
                 let failed = stream.failed;
                 let _stream = stream.stream;
-                loop {
+                while !shared.closed.load(Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(1000));
                     if failed.load(Ordering::Relaxed) {
                         report(
